@@ -43,7 +43,7 @@ statistics:
     rich: [acoustic, prosodic, phonetic, word, lexical]
     equal_rank: [acoustic, prosodic, phonetic, word]
     zero_lag: [acoustic, prosodic, phonetic, word, lexical]
-    null: [word]
+    "null": [word]
 
 slurm:
   max_concurrent_jobs: 3
