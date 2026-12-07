@@ -136,11 +136,22 @@ def layout_problem(layouts):
     return None
 
 
-def copy_labels(src_path, out_h5):
-    with h5py.File(src_path, "r") as src:
-        for key in ("board_dig_in_channels", "board_dig_in_channel_names"):
-            if key in src:
-                src.copy(key, out_h5)
+def source_channel_names(path):
+    """Names as text. MATLAB stores them as references, which do not survive a copy."""
+    with h5py.File(path, "r") as src:
+        names = onsets.channel_names(src, "board_dig_in_channels")
+        if not any(names):
+            names = onsets.dataset_names(src, "board_dig_in_channel_names")
+    return ["" if name is None else str(name).strip() for name in names]
+
+
+def write_plain_names(out_h5, names):
+    if not any(names):
+        return
+    out_h5.create_dataset(
+        "board_dig_in_channel_names",
+        data=np.array(list(names), dtype=h5py.string_dtype(encoding="utf-8")),
+    )
 
 
 def copy_time(item, ds, written):
@@ -176,7 +187,7 @@ def write_digital_merge(layouts, dest):
         freq = out.create_group("frequency_parameters")
         freq.create_dataset("board_dig_in_sample_rate", data=np.float64(first["sr"]))
         try:
-            copy_labels(first["path"], out)
+            write_plain_names(out, source_channel_names(first["path"]))
         except Exception as exc:
             print(f"[WARN] channel names were not copied from {first['path'].name}: {exc}")
         written = 0

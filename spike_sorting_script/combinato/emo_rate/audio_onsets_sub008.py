@@ -62,8 +62,17 @@ def channel_names(h5, group_key):
     if key is None:
         return []
     names = []
-    for ref in np.asarray(group[key], dtype=object).ravel():
-        arr = np.asarray(h5[ref]).ravel()
+    try:
+        refs = np.asarray(group[key], dtype=object).ravel()
+    except (OSError, ValueError, TypeError, KeyError):
+        return []
+    for ref in refs:
+        try:
+            arr = np.asarray(h5[ref]).ravel()
+        except (OSError, ValueError, TypeError, KeyError):
+            # A copied MATLAB group can keep references into the original file.
+            names.append("")
+            continue
         if arr.dtype.kind in {"U", "S"}:
             names.append("".join(str(x) for x in arr).strip())
         elif np.issubdtype(arr.dtype, np.integer):
