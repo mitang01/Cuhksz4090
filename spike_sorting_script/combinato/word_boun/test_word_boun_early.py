@@ -162,15 +162,16 @@ def test_two_files_merge_in_listed_order_and_keep_named_channels(tmp_path):
     out = session_output_path("sub-004", "ses-01", tmp_path / "out")
     assert merge_listed("sub-004", "ses-01", [first, second], out)
     amp, numbers, regions, sources, dig = read_merged(out)
-    assert numbers == list(range(64))
+    assert numbers == list(range(80))
     assert regions[0] == "Amygdala" and regions[48] == "VmPFC"
+    assert regions[70] == ""
     assert sources == ["Temp_zzz.mat", "Temp_aaa.mat"]
-    assert amp.shape == (64, 12)
+    assert amp.shape == (80, 12)
     assert np.all(amp[0, :5] == 1000)
     assert np.all(amp[0, 5:] == 2000)
     assert np.all(amp[63, :5] == 1063)
     assert np.all(amp[63, 5:] == 2063)
-    assert 9001 not in amp and 9002 not in amp
+    assert np.all(amp[70, :5] == 9001) and np.all(amp[70, 5:] == 9002)
     assert dig.shape == (2, 12)
     assert np.all(dig[0, :5] == 1) and np.all(dig[0, 5:] == 2)
     other = session_output_path("sub-004", "ses-02", tmp_path / "out")
@@ -189,13 +190,13 @@ def test_one_file_session_does_not_concatenate_a_sibling(tmp_path):
     out = session_output_path("sub-006", "ses-03", tmp_path / "out")
     assert merge_listed("sub-006", "ses-03", [src], out)
     amp_out, numbers, regions, sources, dig_out = read_merged(out)
-    assert numbers[0] == 65 and numbers[-1] == 128
-    assert regions[0] == "ATL" and regions[-1] == "VmPFC"
+    assert numbers[0] == 1 and numbers[64] == 65 and numbers[-1] == 128
+    assert regions[0] == "" and regions[64] == "ATL" and regions[-1] == "VmPFC"
     assert sources == ["Temp_260123_121427.mat"]
-    assert amp_out.shape == (64, 6)
-    assert np.all(amp_out[0] == 3064)
+    assert amp_out.shape == (128, 6)
+    assert np.all(amp_out[64] == 3064)
     assert np.all(dig_out[0] == 3)
-    assert 9000 not in amp_out
+    assert not np.any(amp_out == 9000)
 
 
 def test_legacy_pair_uses_position_and_leaves_no_scratch(tmp_path):
@@ -212,12 +213,12 @@ def test_legacy_pair_uses_position_and_leaves_no_scratch(tmp_path):
     out = session_output_path("sub-005", "ses-06", tmp_path / "out")
     assert merge_listed("sub-005", "ses-06", [first, second], out)
     amp, numbers, regions, sources, dig = read_merged(out)
-    assert numbers == list(range(65, 129))
-    assert regions[0] == "ATL" and regions[-1] == "Amygdala"
+    assert numbers == list(range(1, 129))
+    assert regions[0] == "" and regions[64] == "ATL" and regions[-1] == "Amygdala"
     assert sources == ["Temp_first.mat", "Temp_second.mat"]
-    assert amp.shape == (64, 270)
-    assert np.all(amp[0, :130] == 4064)
-    assert np.all(amp[0, 130:] == 5064)
+    assert amp.shape == (128, 270)
+    assert np.all(amp[64, :130] == 4064)
+    assert np.all(amp[64, 130:] == 5064)
     assert np.all(dig[1, :130] == 4) and np.all(dig[1, 130:] == 5)
     assert list(out.parent.glob(".*")) == []
     assert not h5py.is_hdf5(str(first))
@@ -225,17 +226,12 @@ def test_legacy_pair_uses_position_and_leaves_no_scratch(tmp_path):
 
 
 def test_mismatch_or_missing_channel_writes_nothing(tmp_path):
-    names = [f"A-{i:03d}" for i in range(1, 128)]
-    src = tmp_path / "short.mat"
-    write_hdf5(src, chunk(127, 4, 1)[0], names)
-    out = session_output_path("sub-005", "ses-01", tmp_path / "out")
-    assert not merge_listed("sub-005", "ses-01", [src], out)
-    assert not out.exists()
-
+    # More samples than channels, so the 128-vs-127 difference is a channel
+    # count. Without names the vanished row cannot be identified.
     wide = tmp_path / "wide.mat"
     narrow = tmp_path / "narrow.mat"
-    write_hdf5(wide, chunk(128, 4, 1)[0])
-    write_hdf5(narrow, chunk(127, 4, 1)[0])
+    write_hdf5(wide, chunk(128, 200, 1)[0])
+    write_hdf5(narrow, chunk(127, 200, 1)[0])
     out2 = session_output_path("sub-006", "ses-01", tmp_path / "out")
     assert not merge_listed("sub-006", "ses-01", [wide, narrow], out2)
     assert not out2.exists()
@@ -245,12 +241,101 @@ def test_mismatch_or_missing_channel_writes_nothing(tmp_path):
     assert not merge_listed("sub-004", "ses-03", [missing], session_output_path("sub-004", "ses-03", tmp_path / "out"))
 
 
-def test_one_based_names_do_not_fill_sub004(tmp_path):
+def test_named_file_keeps_its_own_labels(tmp_path):
     names = [f"A-{i:03d}" for i in range(1, 81)]
     src = tmp_path / "Temp_a.mat"
     write_hdf5(src, chunk(80, 3, 1)[0], names)
     out = session_output_path("sub-004", "ses-01", tmp_path / "out")
-    assert not merge_listed("sub-004", "ses-01", [src], out)
+    assert merge_listed("sub-004", "ses-01", [src], out)
+    _amp, numbers, _regions, _sources, _dig = read_merged(out)
+    assert numbers == list(range(1, 81))
+    assert 0 not in numbers
+
+
+def test_vanished_channel_is_removed_from_the_whole_session(tmp_path, capsys):
+    full = [f"A-{i:03d}" for i in range(1, 129)]
+    short = [name for name in full if name != "A-008"]
+    first = tmp_path / "raw" / "Temp_260121_095012.mat"
+    second = tmp_path / "raw" / "Temp_260121_100012.mat"
+
+    def value(name):
+        return int(name.split("-")[1])
+
+    def write_labeled(path, names, n_time):
+        amp = np.zeros((len(names), n_time), dtype=np.int16)
+        for row, name in enumerate(names):
+            amp[row, :] = value(name)
+        dig = np.full((2, n_time), n_time, dtype=np.uint16)
+        write_hdf5(path, amp, names, dig)
+
+    write_labeled(first, full, 4)
+    write_labeled(second, short, 5)
+    out = session_output_path("sub-005", "ses-01", tmp_path / "out")
+    assert merge_listed("sub-005", "ses-01", [first, second], out)
+    text = capsys.readouterr().out
+    assert (
+        "[MISSING] sub-005 ses-01: recording Temp_260121_100012.mat "
+        "is missing channel A-008"
+    ) in text
+    assert (
+        "[DROP] sub-005 ses-01: removed A-008 from every recording in this session"
+    ) in text
+    assert "Temp_260121_095012.mat is missing channel A-008" not in text
+
+    amp, numbers, regions, sources, dig = read_merged(out)
+    assert numbers == [value(name) for name in short]
+    assert 8 not in numbers
+    assert amp.shape == (127, 9)
+    assert not np.any(amp == 8)
+    a009 = numbers.index(9)
+    assert np.all(amp[a009] == 9)
+    assert regions[numbers.index(65)] == "ATL"
+    assert regions[numbers.index(128)] == "Amygdala"
+    assert sources == ["Temp_260121_095012.mat", "Temp_260121_100012.mat"]
+    assert dig.shape == (2, 9)
+
+    tasks = [
+        task for task in combinato_step1.collect_tasks(tmp_path / "out", "early")
+        if task[0] == "sub-005/ses-01"
+    ]
+    assert [task[1] for task in tasks] == list(range(65, 129))
+    assert all(task[2] for task in tasks)
+
+
+def test_directory_merge_reports_the_same_missing_channel(tmp_path, capsys):
+    folder = tmp_path / "sub-005" / "ses-01"
+    full = [f"A-{i:03d}" for i in range(1, 129)]
+    short = [name for name in full if name != "A-008"]
+    first = folder / "Temp_a.mat"
+    second = folder / "Temp_b.mat"
+
+    def write_labeled(path, names):
+        amp = np.zeros((len(names), 6), dtype=np.int16)
+        for row, name in enumerate(names):
+            amp[row, :] = int(name.split("-")[1])
+        write_hdf5(path, amp, names)
+
+    write_labeled(first, full)
+    write_labeled(second, short)
+    assert merge.merge_subject("sub-005", "ses-01", tmp_path)
+    text = capsys.readouterr().out
+    assert (
+        "[MISSING] sub-005 ses-01: recording Temp_b.mat is missing channel A-008"
+    ) in text
+    _amp, numbers, _regions, _sources, _dig = read_merged(tmp_path / "sub-005" / "sub-005.mat")
+    assert len(numbers) == 127 and 8 not in numbers
+
+
+def test_reordered_channels_are_not_treated_as_vanished(tmp_path):
+    names = [f"A-{i:03d}" for i in range(1, 9)]
+    swapped = names.copy()
+    swapped[2], swapped[3] = swapped[3], swapped[2]
+    first = tmp_path / "a.mat"
+    second = tmp_path / "b.mat"
+    write_hdf5(first, chunk(8, 6, 1)[0], names)
+    write_hdf5(second, chunk(8, 6, 2)[0], swapped)
+    out = session_output_path("sub-005", "ses-02", tmp_path / "out")
+    assert not merge_listed("sub-005", "ses-02", [first, second], out)
     assert not out.exists()
 
 

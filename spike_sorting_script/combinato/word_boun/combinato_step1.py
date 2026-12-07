@@ -33,6 +33,11 @@ Each early session has its own result folder, for example:
   /share/home/mitan/combinato_result/word_boun/sub-004/ses-01/A-000/overview/
   /share/home/mitan/combinato_result/word_boun/sub-005/ses-06/A-065/overview/
 
+Rows with a blank brain_region are stored in the merged file and are not
+sorted. Removing a vanished channel such as A-008 leaves that session
+with 127 amplifier channels. The microwires in REGIONS are unchanged,
+so this array still sorts 8 microwires per job.
+
 JOB is 1-based. Each job writes its own channel folders, so different
 jobs can run at the same time. Results stay under combinato_result/word_boun.
 The early array is 96 jobs of 8 channels. combinato_step1_sub004_006.sbatch
@@ -49,7 +54,7 @@ from pathlib import Path
 import h5py
 import numpy as np
 
-from merge_subject_mats import EARLY_SESSIONS, session_output_path, wanted
+from merge_subject_mats import EARLY_SESSIONS, REGIONS, session_output_path, wanted
 
 DATA_ROOT = Path("/share/workspace3/ieeg/micro/word_boun_perce_v2")
 RESULT_ROOT = Path("/share/home/mitan/combinato_result/word_boun")
@@ -185,6 +190,13 @@ def recordings_for(cohort, data_root):
     raise SystemExit("cohort must be v2 or early")
 
 
+def is_microwire(result_key, region):
+    subject = result_key.split("/")[0]
+    if not region or subject not in REGIONS:
+        return False
+    return any(region == name for _start, _end, name in REGIONS[subject])
+
+
 def collect_tasks(data_root=DATA_ROOT, cohort="v2"):
     tasks = []
     for key, merged in recordings_for(cohort, data_root):
@@ -197,6 +209,8 @@ def collect_tasks(data_root=DATA_ROOT, cohort="v2"):
             print(f"[STOP] {key}: {exc}")
             continue
         for index, (number, region) in enumerate(zip(numbers, regions)):
+            if not is_microwire(key, region):
+                continue
             tasks.append((key, number, region, merged, axis, index))
     return tasks
 
