@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Extract and sort each kept microwire with Combinato's own commands.
+"""Extract and sort each amplifier channel with Combinato's own commands.
 
-Reads the merged subject file:
+Reads the merged files written by merge_subject_mats.py, next to sub-008:
 
-  /share/workspace3/ieeg/micro/audio_emotion_rating_pcm_1/sub-008/sub-008.mat
+  /share/workspace3/ieeg/micro/audio_emotion_rating_pcm_1/sub-005/sub-005.mat
+  /share/workspace3/ieeg/micro/audio_emotion_rating_pcm_1/sub-006/sub-006.mat
 
-For every kept channel it runs:
+For every channel stored in those files it runs:
 
   css-extract
   css-mask-artifacts
@@ -14,21 +15,24 @@ For every kept channel it runs:
 
 The overview plot for that channel is written to:
 
-  /share/home/mitan/combinato_result/emo_rate/sub-008/A-017/overview/
+  /share/home/mitan/combinato_result/emo_rate/sub-005/A-001/overview/
 
 This is the default positive-spike pass. The folder name sort_pos_simple
 is the label Combinato stores. Channel folders use the microwire number
-stored in the merged file, so sub-008 starts at A-017.
+stored in the merged file. A channel removed during the merge, such as
+A-008, has no folder.
 
-sub-008 keeps 64 channels. The cluster still allows 64 CPUs and 64 GB
-at once. The channels are split into 8 jobs with 8 channels each, the
-same per-job size as word_boun, and each job is allowed 8 hours:
+Each subject can have 128 amplifier channels. The two subjects are 256
+channels, split into 32 jobs of 8. A vanished channel makes the total
+smaller. The same 32 jobs still cover every remaining channel, and each
+job is allowed 8 hours:
 
-  python combinato_step1.py 1 8
-  python combinato_step1.py 2 8
+  python combinato_step1.py 1 32
+  python combinato_step1.py 2 32
 
 JOB is 1-based. Each job writes its own channel folders, so different
 jobs can run at the same time. Results stay under combinato_result/emo_rate.
+sub-008 was sorted by the previous 8-job array and is not in this one.
 """
 
 import os
@@ -42,14 +46,14 @@ import numpy as np
 
 DATA_ROOT = Path("/share/workspace3/ieeg/micro/audio_emotion_rating_pcm_1")
 RESULT_ROOT = Path("/share/home/mitan/combinato_result/emo_rate")
-SUBJECTS = ["sub-008"]
+SUBJECTS = ["sub-005", "sub-006"]
 SR = 30000.0
 # Intan ADC counts to microvolts. The merged files are still raw integers.
 SCALE_TO_UV = np.float32(0.195)
 BLOCK = 200000
-# sub-008 keeps 64 channels. 8 channels in each of 8 jobs.
-EXPECTED_CHANNELS = 64
-N_JOBS = 8
+# Up to 128 amplifier channels in each of 2 subjects. 8 channels in each of 32 jobs.
+EXPECTED_CHANNELS = 256
+N_JOBS = 32
 COMMANDS = (
     "css-extract",
     "css-mask-artifacts",
