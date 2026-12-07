@@ -1,0 +1,411 @@
+"""Synthetic checks for the sub-004, sub-005, and sub-006 combinato setup."""
+
+import sys
+from pathlib import Path
+
+import h5py
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import combinato_step1
+import merge_subject_mats as merge
+from merge_subject_mats import (
+    EARLY_SESSIONS,
+    channel_indices,
+    merge_listed,
+    session_output_path,
+    wanted,
+    write_name_refs,
+)
+
+
+def write_hdf5(path, amp, names=None, dig=None):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with h5py.File(path, "w") as h5:
+        h5.create_dataset("amplifier_data", data=np.asarray(amp))
+        if names:
+            write_name_refs(h5, "amplifier_channels", names)
+        if dig is not None:
+            h5.create_dataset("board_dig_in_data", data=np.asarray(dig))
+
+
+def read_merged(path):
+    with h5py.File(path, "r") as h5:
+        amp = np.asarray(h5["amplifier_data"])
+        numbers = [int(x) for x in np.asarray(h5["channel_number"]).ravel()]
+        regions = []
+        for item in np.asarray(h5["brain_region"]).ravel():
+            regions.append(item.decode() if isinstance(item, bytes) else str(item))
+        sources = []
+        for item in np.asarray(h5["source_files"]).ravel():
+            sources.append(item.decode() if isinstance(item, bytes) else str(item))
+        dig = np.asarray(h5["board_dig_in_data"]) if "board_dig_in_data" in h5 else None
+    return amp, numbers, regions, sources, dig
+
+
+def chunk(n_ch, n_time, file_id):
+    amp = np.zeros((n_ch, n_time), dtype=np.int16)
+    for ch in range(n_ch):
+        amp[ch, :] = file_id * 1000 + ch
+    dig = np.full((2, n_time), file_id, dtype=np.uint16)
+    return amp, dig
+
+
+def test_session_inventory_matches_the_raw_paths():
+    expected = {
+        ("sub-004", "ses-01"): [
+            "/share/workspace3/ieeg/micro/word_boun_perce_v1/sub-004/1/Temp_251230_130425.mat",
+            "/share/workspace3/ieeg/micro/word_boun_perce_v1/sub-004/1/Temp_251230_131425.mat",
+        ],
+        ("sub-004", "ses-02"): [
+            "/share/workspace3/ieeg/micro/word_boun_perce_v1/sub-004/2/Temp_251230_131937.mat",
+            "/share/workspace3/ieeg/micro/word_boun_perce_v1/sub-004/2/Temp_251230_132937.mat",
+        ],
+        ("sub-004", "ses-03"): [
+            "/share/workspace3/ieeg/micro/word_boun_perce_v1/sub-004/3/Temp_251230_144706.mat",
+            "/share/workspace3/ieeg/micro/word_boun_perce_v1/sub-004/3/Temp_251230_145706.mat",
+        ],
+        ("sub-005", "ses-01"): [
+            "/share/workspace2/tangmi/20260120-20260123/0121/bistable_sub5/Temp_260121_095012/Temp_260121_095012.mat",
+            "/share/workspace2/tangmi/20260120-20260123/0121/bistable_sub5/Temp_260121_095012/Temp_260121_100012.mat",
+        ],
+        ("sub-005", "ses-02"): [
+            "/share/workspace2/tangmi/20260120-20260123/0121/bistable_sub5/Temp_260121_103639/Temp_260121_103639.mat",
+            "/share/workspace2/tangmi/20260120-20260123/0121/bistable_sub5/Temp_260121_103639/Temp_260121_104639.mat",
+        ],
+        ("sub-005", "ses-03"): [
+            "/share/workspace2/tangmi/20260120-20260123/0121/bistable_sub5/Temp_260121_104824/Temp_260121_104824.mat",
+            "/share/workspace2/tangmi/20260120-20260123/0121/bistable_sub5/Temp_260121_104824/Temp_260121_105825.mat",
+        ],
+        ("sub-005", "ses-04"): [
+            "/share/workspace2/tangmi/20260120-20260123/0121/bistable_sub5/Temp_260121_105933/Temp_260121_105933.mat",
+            "/share/workspace2/tangmi/20260120-20260123/0121/bistable_sub5/Temp_260121_105933/Temp_260121_110933.mat",
+        ],
+        ("sub-005", "ses-05"): [
+            "/share/workspace2/tangmi/20260120-20260123/0121/bistable_sub5/Temp_260121_125018/Temp_260121_125018.mat",
+            "/share/workspace2/tangmi/20260120-20260123/0121/bistable_sub5/Temp_260121_125018/Temp_260121_130018.mat",
+        ],
+        ("sub-005", "ses-06"): [
+            "/share/workspace2/tangmi/20260120-20260123/0121/bistable_sub5/Temp_260121_130023/Temp_260121_130023.mat",
+        ],
+        ("sub-006", "ses-01"): [
+            "/share/workspace2/tangmi/20260120-20260123/0123/bistable_sub6_1/Temp_260123_115236/Temp_260123_115236.mat",
+            "/share/workspace2/tangmi/20260120-20260123/0123/bistable_sub6_1/Temp_260123_115236/Temp_260123_120236.mat",
+        ],
+        ("sub-006", "ses-02"): [
+            "/share/workspace2/tangmi/20260120-20260123/0123/bistable_sub6_2/Temp_260123_120327/Temp_260123_120327.mat",
+            "/share/workspace2/tangmi/20260120-20260123/0123/bistable_sub6_2/Temp_260123_120327/Temp_260123_121328.mat",
+        ],
+        ("sub-006", "ses-03"): [
+            "/share/workspace2/tangmi/20260120-20260123/0123/bistable_sub6_3/Temp_260123_121427/Temp_260123_121427.mat",
+        ],
+    }
+    got = {(subject, session): [str(path) for path in paths] for subject, session, paths in EARLY_SESSIONS}
+    assert got == expected
+    flat = [path for paths in got.values() for path in paths]
+    assert len(flat) == len(set(flat)) == 22
+
+
+def test_region_maps_follow_the_amplifier_labels():
+    numbers, regions = wanted("sub-004")
+    assert numbers == list(range(0, 64))
+    assert regions[:16] == ["Amygdala"] * 16
+    assert regions[16:32] == ["HG"] * 16
+    assert regions[32:48] == ["ATL"] * 16
+    assert regions[48:] == ["VmPFC"] * 16
+
+    numbers, regions = wanted("sub-005")
+    assert numbers == list(range(65, 129))
+    assert regions[:16] == ["ATL"] * 16
+    assert regions[16:32] == ["HG"] * 16
+    assert regions[32:48] == ["VmPFC"] * 16
+    assert regions[48:] == ["Amygdala"] * 16
+
+    numbers, regions = wanted("sub-006")
+    assert numbers == list(range(65, 129))
+    assert regions[32:48] == ["Amygdala"] * 16
+    assert regions[48:] == ["VmPFC"] * 16
+
+    info = {"amp_names": [f"A-{i:03d}" for i in range(80)], "n_amp": 80}
+    indices, how = channel_indices(info, wanted("sub-004")[0])
+    assert how == "name"
+    assert indices == list(range(64))
+
+    info = {"amp_names": [f"A-{i:03d}" for i in range(1, 129)], "n_amp": 128}
+    indices, how = channel_indices(info, wanted("sub-005")[0])
+    assert how == "name"
+    assert indices[0] == 64
+    assert indices[-1] == 127
+
+    info = {"amp_names": [], "n_amp": 80}
+    indices, how = channel_indices(info, wanted("sub-004")[0])
+    assert how == "position" and indices == list(range(64))
+
+    info = {"amp_names": [], "n_amp": 128}
+    indices, how = channel_indices(info, wanted("sub-007")[0])
+    assert how == "position"
+    assert indices[0] == 16
+
+
+def test_two_files_merge_in_listed_order_and_keep_named_channels(tmp_path):
+    names = [f"A-{i:03d}" for i in range(80)]
+    first = tmp_path / "raw" / "Temp_zzz.mat"
+    second = tmp_path / "raw" / "Temp_aaa.mat"
+    amp1, dig1 = chunk(80, 5, 1)
+    amp2, dig2 = chunk(80, 7, 2)
+    amp1[70, :] = 9001
+    amp2[70, :] = 9002
+    write_hdf5(first, amp1, names, dig1)
+    write_hdf5(second, amp2, names, dig2)
+    out = session_output_path("sub-004", "ses-01", tmp_path / "out")
+    assert merge_listed("sub-004", "ses-01", [first, second], out)
+    amp, numbers, regions, sources, dig = read_merged(out)
+    assert numbers == list(range(80))
+    assert regions[0] == "Amygdala" and regions[48] == "VmPFC"
+    assert regions[70] == ""
+    assert sources == ["Temp_zzz.mat", "Temp_aaa.mat"]
+    assert amp.shape == (80, 12)
+    assert np.all(amp[0, :5] == 1000)
+    assert np.all(amp[0, 5:] == 2000)
+    assert np.all(amp[63, :5] == 1063)
+    assert np.all(amp[63, 5:] == 2063)
+    assert np.all(amp[70, :5] == 9001) and np.all(amp[70, 5:] == 9002)
+    assert dig.shape == (2, 12)
+    assert np.all(dig[0, :5] == 1) and np.all(dig[0, 5:] == 2)
+    other = session_output_path("sub-004", "ses-02", tmp_path / "out")
+    assert not other.exists()
+
+
+def test_one_file_session_does_not_concatenate_a_sibling(tmp_path):
+    names = [f"A-{i:03d}" for i in range(1, 129)]
+    folder = tmp_path / "Temp_260123_121427"
+    src = folder / "Temp_260123_121427.mat"
+    extra = folder / "Temp_260123_999999.mat"
+    amp, dig = chunk(128, 6, 3)
+    extra_amp, extra_dig = chunk(128, 9, 9)
+    write_hdf5(src, amp, names, dig)
+    write_hdf5(extra, extra_amp, names, extra_dig)
+    out = session_output_path("sub-006", "ses-03", tmp_path / "out")
+    assert merge_listed("sub-006", "ses-03", [src], out)
+    amp_out, numbers, regions, sources, dig_out = read_merged(out)
+    assert numbers[0] == 1 and numbers[64] == 65 and numbers[-1] == 128
+    assert regions[0] == "" and regions[64] == "ATL" and regions[-1] == "VmPFC"
+    assert sources == ["Temp_260123_121427.mat"]
+    assert amp_out.shape == (128, 6)
+    assert np.all(amp_out[64] == 3064)
+    assert np.all(dig_out[0] == 3)
+    assert not np.any(amp_out == 9000)
+
+
+def test_legacy_pair_uses_position_and_leaves_no_scratch(tmp_path):
+    scipy_io = pytest.importorskip("scipy.io")
+    first = tmp_path / "raw" / "Temp_first.mat"
+    second = tmp_path / "raw" / "Temp_second.mat"
+    first.parent.mkdir()
+    # More samples than channels, so a file with no channel names is not
+    # mistaken for a short recording stored the other way around.
+    amp1, dig1 = chunk(128, 130, 4)
+    amp2, dig2 = chunk(128, 140, 5)
+    scipy_io.savemat(str(first), {"amplifier_data": amp1, "board_dig_in_data": dig1})
+    scipy_io.savemat(str(second), {"amplifier_data": amp2, "board_dig_in_data": dig2})
+    out = session_output_path("sub-005", "ses-06", tmp_path / "out")
+    assert merge_listed("sub-005", "ses-06", [first, second], out)
+    amp, numbers, regions, sources, dig = read_merged(out)
+    assert numbers == list(range(1, 129))
+    assert regions[0] == "" and regions[64] == "ATL" and regions[-1] == "Amygdala"
+    assert sources == ["Temp_first.mat", "Temp_second.mat"]
+    assert amp.shape == (128, 270)
+    assert np.all(amp[64, :130] == 4064)
+    assert np.all(amp[64, 130:] == 5064)
+    assert np.all(dig[1, :130] == 4) and np.all(dig[1, 130:] == 5)
+    assert list(out.parent.glob(".*")) == []
+    assert not h5py.is_hdf5(str(first))
+    assert h5py.is_hdf5(str(out))
+
+
+def test_mismatch_or_missing_channel_writes_nothing(tmp_path):
+    # More samples than channels, so the 128-vs-127 difference is a channel
+    # count. Without names the vanished row cannot be identified.
+    wide = tmp_path / "wide.mat"
+    narrow = tmp_path / "narrow.mat"
+    write_hdf5(wide, chunk(128, 200, 1)[0])
+    write_hdf5(narrow, chunk(127, 200, 1)[0])
+    out2 = session_output_path("sub-006", "ses-01", tmp_path / "out")
+    assert not merge_listed("sub-006", "ses-01", [wide, narrow], out2)
+    assert not out2.exists()
+    assert not out2.with_suffix(".mat.partial").exists()
+
+    missing = tmp_path / "gone.mat"
+    assert not merge_listed("sub-004", "ses-03", [missing], session_output_path("sub-004", "ses-03", tmp_path / "out"))
+
+
+def test_named_file_keeps_its_own_labels(tmp_path):
+    names = [f"A-{i:03d}" for i in range(1, 81)]
+    src = tmp_path / "Temp_a.mat"
+    write_hdf5(src, chunk(80, 3, 1)[0], names)
+    out = session_output_path("sub-004", "ses-01", tmp_path / "out")
+    assert merge_listed("sub-004", "ses-01", [src], out)
+    _amp, numbers, _regions, _sources, _dig = read_merged(out)
+    assert numbers == list(range(1, 81))
+    assert 0 not in numbers
+
+
+def test_vanished_channel_is_removed_from_the_whole_session(tmp_path, capsys):
+    full = [f"A-{i:03d}" for i in range(1, 129)]
+    short = [name for name in full if name != "A-008"]
+    first = tmp_path / "raw" / "Temp_260121_095012.mat"
+    second = tmp_path / "raw" / "Temp_260121_100012.mat"
+
+    def value(name):
+        return int(name.split("-")[1])
+
+    def write_labeled(path, names, n_time):
+        amp = np.zeros((len(names), n_time), dtype=np.int16)
+        for row, name in enumerate(names):
+            amp[row, :] = value(name)
+        dig = np.full((2, n_time), n_time, dtype=np.uint16)
+        write_hdf5(path, amp, names, dig)
+
+    write_labeled(first, full, 4)
+    write_labeled(second, short, 5)
+    out = session_output_path("sub-005", "ses-01", tmp_path / "out")
+    assert merge_listed("sub-005", "ses-01", [first, second], out)
+    text = capsys.readouterr().out
+    assert (
+        "[MISSING] sub-005 ses-01: recording Temp_260121_100012.mat "
+        "is missing channel A-008"
+    ) in text
+    assert (
+        "[DROP] sub-005 ses-01: removed A-008 from every recording in this session"
+    ) in text
+    assert "Temp_260121_095012.mat is missing channel A-008" not in text
+
+    amp, numbers, regions, sources, dig = read_merged(out)
+    assert numbers == [value(name) for name in short]
+    assert 8 not in numbers
+    assert amp.shape == (127, 9)
+    assert not np.any(amp == 8)
+    a009 = numbers.index(9)
+    assert np.all(amp[a009] == 9)
+    assert regions[numbers.index(65)] == "ATL"
+    assert regions[numbers.index(128)] == "Amygdala"
+    assert sources == ["Temp_260121_095012.mat", "Temp_260121_100012.mat"]
+    assert dig.shape == (2, 9)
+
+    tasks = [
+        task for task in combinato_step1.collect_tasks(tmp_path / "out", "early")
+        if task[0] == "sub-005/ses-01"
+    ]
+    assert [task[1] for task in tasks] == list(range(65, 129))
+    assert all(task[2] for task in tasks)
+
+
+def test_directory_merge_reports_the_same_missing_channel(tmp_path, capsys):
+    folder = tmp_path / "sub-005" / "ses-01"
+    full = [f"A-{i:03d}" for i in range(1, 129)]
+    short = [name for name in full if name != "A-008"]
+    first = folder / "Temp_a.mat"
+    second = folder / "Temp_b.mat"
+
+    def write_labeled(path, names):
+        amp = np.zeros((len(names), 6), dtype=np.int16)
+        for row, name in enumerate(names):
+            amp[row, :] = int(name.split("-")[1])
+        write_hdf5(path, amp, names)
+
+    write_labeled(first, full)
+    write_labeled(second, short)
+    assert merge.merge_subject("sub-005", "ses-01", tmp_path)
+    text = capsys.readouterr().out
+    assert (
+        "[MISSING] sub-005 ses-01: recording Temp_b.mat is missing channel A-008"
+    ) in text
+    _amp, numbers, _regions, _sources, _dig = read_merged(tmp_path / "sub-005" / "sub-005.mat")
+    assert len(numbers) == 127 and 8 not in numbers
+
+
+def test_reordered_channels_are_not_treated_as_vanished(tmp_path):
+    names = [f"A-{i:03d}" for i in range(1, 9)]
+    swapped = names.copy()
+    swapped[2], swapped[3] = swapped[3], swapped[2]
+    first = tmp_path / "a.mat"
+    second = tmp_path / "b.mat"
+    write_hdf5(first, chunk(8, 6, 1)[0], names)
+    write_hdf5(second, chunk(8, 6, 2)[0], swapped)
+    out = session_output_path("sub-005", "ses-02", tmp_path / "out")
+    assert not merge_listed("sub-005", "ses-02", [first, second], out)
+    assert not out.exists()
+
+
+def write_stub(path, subject):
+    numbers, regions = wanted(subject)
+    text = h5py.string_dtype(encoding="utf-8")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with h5py.File(path, "w") as h5:
+        h5.create_dataset("amplifier_data", data=np.zeros((len(numbers), 4), dtype=np.int16))
+        h5.create_dataset("channel_number", data=np.asarray(numbers, dtype=np.int32))
+        h5.create_dataset("brain_region", data=np.asarray(regions, dtype=text))
+
+
+def test_early_jobs_are_eight_channels_inside_one_session(tmp_path):
+    for subject, session, _paths in EARLY_SESSIONS:
+        write_stub(session_output_path(subject, session, tmp_path), subject)
+    write_stub(tmp_path / "sub-007" / "sub-007.mat", "sub-007")
+
+    early = combinato_step1.collect_tasks(tmp_path, "early")
+    v2 = combinato_step1.collect_tasks(tmp_path, "v2")
+    assert len(early) == combinato_step1.EARLY_CHANNELS == 768
+    assert combinato_step1.EARLY_JOBS == 96
+    assert len(v2) == 64
+    assert {task[0] for task in v2} == {"sub-007"}
+    assert all(task[0] != "sub-007" for task in early)
+
+    seen = []
+    for job in range(1, 97):
+        chosen = combinato_step1.slice_tasks(early, job, 96)
+        assert len(chosen) == 8
+        assert len({task[0] for task in chosen}) == 1
+        seen.extend((task[0], task[1]) for task in chosen)
+    assert len(seen) == len(set(seen)) == 768
+    assert seen[0] == ("sub-004/ses-01", 0)
+    assert seen[8 * 23][0] == "sub-004/ses-03"
+    assert seen[8 * 24][0] == "sub-005/ses-01"
+    assert seen[-1] == ("sub-006/ses-03", 128)
+
+    calls = []
+
+    def boom(cmd, cwd):
+        calls.append(cmd)
+
+    result = tmp_path / "results"
+    for number in range(8):
+        overview = result / "sub-004" / "ses-01" / f"A-{number:03d}" / "overview"
+        overview.mkdir(parents=True)
+        (overview / "done.png").write_bytes(b"png")
+    combinato_step1.main(
+        ["combinato_step1.py", "1", "96", "early"],
+        data_root=tmp_path,
+        result_root=result,
+        run_cmd=boom,
+    )
+    assert calls == []
+    assert combinato_step1.parse_job(["combinato_step1.py", "4", "38"]) == (4, 38, "v2")
+    assert combinato_step1.parse_job(["combinato_step1.py"]) == (1, 1, "v2")
+    with pytest.raises(SystemExit):
+        combinato_step1.parse_job(["combinato_step1.py", "1", "96", "later"])
+
+
+def test_sbatch_arrays_stay_separate():
+    folder = Path(__file__).resolve().parent
+    early = (folder / "combinato_step1_sub004_006.sbatch").read_text()
+    current = (folder / "combinato_step1.sbatch").read_text()
+    assert "#SBATCH --array=1-96%8" in early
+    assert 'python combinato_step1.py "${SLURM_ARRAY_TASK_ID}" 96 early' in early
+    assert "#SBATCH --time=08:00:00" in early
+    assert "#SBATCH --partition=gpu3node" in early
+    assert "#SBATCH --nodelist=gpu05" in early
+    assert "#SBATCH --array=1-38%8" in current
+    assert 'python combinato_step1.py "${SLURM_ARRAY_TASK_ID}" 38' in current
+    assert "early" not in current

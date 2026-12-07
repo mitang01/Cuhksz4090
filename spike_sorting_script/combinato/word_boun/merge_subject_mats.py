@@ -1,9 +1,21 @@
 #!/usr/bin/env python3
-"""Merge word_boun_perce_v2 Intan .mat chunks into one file per subject.
+"""Merge word_boun Intan .mat chunks into one file per recording.
 
-Only the microwire channels listed in REGIONS are kept. Channel numbers
-are 1-based and match Intan names such as A-017. Output, when the chunks
-match and every requested channel is present:
+amplifier_data keeps every amplifier channel that is present in every
+chunk of that recording. channel_number is the Intan label, such as
+A-017. sub-007 through sub-012 and sub-005 and sub-006 are 1-based.
+sub-004 starts at A-000. brain_region marks the microwires in REGIONS.
+Rows with a blank brain_region stay in the file and are not sorted.
+
+Before concatenating, channel names are compared. When a name is present
+in one chunk and absent from another, the script prints the subject,
+session, recording, and channel, then deletes that channel from every
+chunk in the session. sub-005 session 1 is the usual case: one file has
+128 channels and the next has 127 because A-008 vanished, so the merged
+file has 127 channels. A count mismatch without names, or shared
+channels in different orders, is left unmerged.
+
+Output, when the recording can be aligned:
 
   /share/workspace3/ieeg/micro/word_boun_perce_v2/sub-007/sub-007.mat
 
@@ -32,12 +44,38 @@ session directory.
 Sorting results are not written here. combinato_step1.py writes those
 under /share/home/mitan/combinato_result/word_boun.
 
+sub-004, sub-005, and sub-006 each have several recordings. A session
+is merged on its own, in the order listed in EARLY_SESSIONS. A session with one
+file is converted into that same layout, not concatenated. Merged files
+are written next to the later subjects, for example:
+
+  /share/workspace3/ieeg/micro/word_boun_perce_v2/sub-004/ses-01/sub-004_ses-01.mat
+  /share/workspace3/ieeg/micro/word_boun_perce_v2/sub-005/ses-06/sub-005_ses-06.mat
+
+Channel labels, from the mountainsort notes for these amplifiers:
+
+  sub-004 is A-000..A-079. Kept wires are A-000..A-015 Amygdala,
+  A-016..A-031 HG, A-032..A-047 ATL, A-048..A-063 VmPFC.
+  A-064..A-079 are not assigned.
+  sub-005 is A-001..A-128. Kept wires are A-065..A-080 ATL,
+  A-081..A-096 HG, A-097..A-112 VmPFC, A-113..A-128 Amygdala.
+  sub-006 is A-001..A-128. Kept wires are A-065..A-080 ATL,
+  A-081..A-096 HG, A-097..A-112 Amygdala, A-113..A-128 VmPFC.
+
+Run from this directory:
+
+  python merge_subject_mats.py early
+
+No argument merges sub-007 through sub-012 and then these sessions.
+v2 merges only sub-007 through sub-012.
+
 If amplifier channel counts, digital channel counts, or channel names
-disagree inside one subject, or a requested channel is missing, that
-subject is skipped and the reason is printed. Other subjects continue.
+disagree inside one recording, or a requested channel is missing, that
+recording is skipped and the reason is printed. Other recordings continue.
 """
 
 import shutil
+import sys
 from pathlib import Path
 
 import h5py
@@ -56,7 +94,61 @@ SUBJECTS = [
 ]
 # One raw .mat. Do not concatenate. Still write <subject>/<subject>.mat.
 SINGLE_FILE_SUBJECTS = {"sub-008"}
-# Inclusive 1-based channel numbers.
+# sub-004..006 raw files. Each session is one recording. Paths are listed
+# in concatenation order. A one-file session is converted, not concatenated.
+V1 = Path("/share/workspace3/ieeg/micro/word_boun_perce_v1")
+SUB5 = Path("/share/workspace2/tangmi/20260120-20260123/0121/bistable_sub5")
+DAY0123 = Path("/share/workspace2/tangmi/20260120-20260123/0123")
+EARLY_SESSIONS = [
+    ("sub-004", "ses-01", [
+        V1 / "sub-004" / "1" / "Temp_251230_130425.mat",
+        V1 / "sub-004" / "1" / "Temp_251230_131425.mat",
+    ]),
+    ("sub-004", "ses-02", [
+        V1 / "sub-004" / "2" / "Temp_251230_131937.mat",
+        V1 / "sub-004" / "2" / "Temp_251230_132937.mat",
+    ]),
+    ("sub-004", "ses-03", [
+        V1 / "sub-004" / "3" / "Temp_251230_144706.mat",
+        V1 / "sub-004" / "3" / "Temp_251230_145706.mat",
+    ]),
+    ("sub-005", "ses-01", [
+        SUB5 / "Temp_260121_095012" / "Temp_260121_095012.mat",
+        SUB5 / "Temp_260121_095012" / "Temp_260121_100012.mat",
+    ]),
+    ("sub-005", "ses-02", [
+        SUB5 / "Temp_260121_103639" / "Temp_260121_103639.mat",
+        SUB5 / "Temp_260121_103639" / "Temp_260121_104639.mat",
+    ]),
+    ("sub-005", "ses-03", [
+        SUB5 / "Temp_260121_104824" / "Temp_260121_104824.mat",
+        SUB5 / "Temp_260121_104824" / "Temp_260121_105825.mat",
+    ]),
+    ("sub-005", "ses-04", [
+        SUB5 / "Temp_260121_105933" / "Temp_260121_105933.mat",
+        SUB5 / "Temp_260121_105933" / "Temp_260121_110933.mat",
+    ]),
+    ("sub-005", "ses-05", [
+        SUB5 / "Temp_260121_125018" / "Temp_260121_125018.mat",
+        SUB5 / "Temp_260121_125018" / "Temp_260121_130018.mat",
+    ]),
+    ("sub-005", "ses-06", [
+        SUB5 / "Temp_260121_130023" / "Temp_260121_130023.mat",
+    ]),
+    ("sub-006", "ses-01", [
+        DAY0123 / "bistable_sub6_1" / "Temp_260123_115236" / "Temp_260123_115236.mat",
+        DAY0123 / "bistable_sub6_1" / "Temp_260123_115236" / "Temp_260123_120236.mat",
+    ]),
+    ("sub-006", "ses-02", [
+        DAY0123 / "bistable_sub6_2" / "Temp_260123_120327" / "Temp_260123_120327.mat",
+        DAY0123 / "bistable_sub6_2" / "Temp_260123_120327" / "Temp_260123_121328.mat",
+    ]),
+    ("sub-006", "ses-03", [
+        DAY0123 / "bistable_sub6_3" / "Temp_260123_121427" / "Temp_260123_121427.mat",
+    ]),
+]
+# Inclusive channel labels. sub-007..012 and sub-005..006 are 1-based
+# Intan names (A-017, A-065). sub-004 names start at A-000.
 REGIONS = {
     "sub-007": [
         (17, 32, "ATL"),
@@ -89,6 +181,24 @@ REGIONS = {
         (33, 48, "Amygdala"),
         # Same VmPFC spelling as the other subjects.
         (49, 64, "VmPFC"),
+    ],
+    "sub-004": [
+        (0, 15, "Amygdala"),
+        (16, 31, "HG"),
+        (32, 47, "ATL"),
+        (48, 63, "VmPFC"),
+    ],
+    "sub-005": [
+        (65, 80, "ATL"),
+        (81, 96, "HG"),
+        (97, 112, "VmPFC"),
+        (113, 128, "Amygdala"),
+    ],
+    "sub-006": [
+        (65, 80, "ATL"),
+        (81, 96, "HG"),
+        (97, 112, "Amygdala"),
+        (113, 128, "VmPFC"),
     ],
 }
 BLOCK = 200000
@@ -202,10 +312,24 @@ def channel_indices(info, numbers):
         if missing:
             return None, f"requested channels not in file: {missing}"
         return [by_number[n] for n in numbers], "name"
+    # sub-004 labels are A-000..A-079, so a missing name list is 0-based.
+    zero_based = bool(numbers) and min(numbers) == 0
+    if zero_based:
+        missing = [n for n in numbers if n < 0 or n >= info["n_amp"]]
+        if missing:
+            last = info["n_amp"] - 1
+            return None, f"requested channels outside 0..{last}: {missing}"
+        return list(numbers), "position"
     missing = [n for n in numbers if n < 1 or n > info["n_amp"]]
     if missing:
         return None, f"requested channels outside 1..{info['n_amp']}: {missing}"
     return [n - 1 for n in numbers], "position"
+
+
+def position_message(numbers):
+    if numbers and min(numbers) == 0:
+        return "  channel names were not found; selected channels by 0-based label position"
+    return "  channel names were not found; selected channels by 1-based position"
 
 
 def mismatch_lines(files_info):
@@ -219,16 +343,8 @@ def mismatch_lines(files_info):
             f"dig_channels={dig} shape={info['amp_shape']}"
         )
 
-    n_amp = {info["n_amp"] for info in files_info}
-    if len(n_amp) != 1:
-        reasons.append(f"amplifier channel counts differ: {sorted(n_amp)}")
     if len({info["amp_time_axis"] for info in files_info}) != 1:
         reasons.append("amplifier array orientation differs across files")
-
-    amp_name_lists = [tuple(info["amp_names"]) for info in files_info]
-    if any(usable(names) for names in amp_name_lists):
-        if not all(usable(names) for names in amp_name_lists) or len(set(amp_name_lists)) != 1:
-            reasons.append("amplifier channel names differ or are missing in some files")
 
     has_dig = [info["n_dig"] is not None for info in files_info]
     if any(has_dig) and not all(has_dig):
@@ -272,10 +388,146 @@ def copy_blocks(src_path, key, time_axis, channel_index, out_ds, start):
     return written
 
 
-def write_merged(files_info, out_path, indices, numbers, regions):
+def recording_name(info):
+    return info.get("source_name", info["path"].name)
+
+
+def region_by_number(subject):
+    region_of = {}
+    for start, end, region in REGIONS[subject]:
+        for number in range(start, end + 1):
+            region_of[number] = region
+    return region_of
+
+
+def label_channel_names(subject, names):
+    """Return (numbers, regions) or (None, error)."""
+    region_of = region_by_number(subject)
+    numbers = []
+    regions = []
+    seen = set()
+    for name in names:
+        number = name_number(name)
+        if number is None:
+            return None, f"could not read a channel number from name {name!r}"
+        if number in seen:
+            return None, f"channel number {number} appears twice"
+        seen.add(number)
+        numbers.append(number)
+        regions.append(region_of.get(number, ""))
+    return (numbers, regions), None
+
+
+def plan_amplifier(subject, files_info):
+    """Align amplifier rows across chunks.
+
+    Return (plan, error). plan["missing"] lists (recording, channel name)
+    for a channel that vanished from that recording. Those channels are
+    left out of every chunk. Shared channels keep the first chunk's order.
+    """
+    named = [
+        usable(info["amp_names"]) and len(info["amp_names"]) == info["n_amp"]
+        for info in files_info
+    ]
+    if any(named) and not all(named):
+        return None, (
+            "amplifier channel names are missing from some recordings, "
+            "so a vanished channel cannot be verified"
+        )
+    if all(named):
+        return plan_named_channels(subject, files_info)
+    counts = sorted({info["n_amp"] for info in files_info})
+    if len(counts) != 1:
+        return None, (
+            f"amplifier channel counts differ ({counts}) and channel names "
+            "are missing, so the vanished channel cannot be verified"
+        )
+    return plan_unnamed_channels(subject, files_info), None
+
+
+def plan_named_channels(subject, files_info):
+    lists = []
+    for info in files_info:
+        names = list(info["amp_names"])
+        if len(names) != len(set(names)):
+            return None, f"{recording_name(info)} has a repeated amplifier channel name"
+        lists.append(names)
+    shared = set(lists[0])
+    for names in lists[1:]:
+        shared &= set(names)
+    def kept(names):
+        return [name for name in names if name in shared]
+    order = kept(lists[0])
+    if not order:
+        return None, "recordings share no amplifier channel names"
+    if any(kept(names) != order for names in lists):
+        return None, (
+            "shared amplifier channels are in different orders, "
+            "so this is not a vanished channel"
+        )
+    appeared = []
+    for names in lists:
+        for name in names:
+            if name not in shared and name not in appeared:
+                appeared.append(name)
+    missing = []
+    for name in appeared:
+        for info, names in zip(files_info, lists):
+            if name not in names:
+                missing.append((recording_name(info), name))
+    indices = []
+    for names in lists:
+        locate = {name: i for i, name in enumerate(names)}
+        indices.append([locate[name] for name in order])
+    labeled, err = label_channel_names(subject, order)
+    if err:
+        return None, err
+    numbers, regions = labeled
+    return {
+        "indices": indices,
+        "numbers": numbers,
+        "regions": regions,
+        "names": order,
+        "missing": missing,
+    }, None
+
+
+def plan_unnamed_channels(subject, files_info):
+    """Equal channel counts and no names. Keep every row, in file order."""
+    n_amp = files_info[0]["n_amp"]
+    zero_based = min(start for start, _end, _region in REGIONS[subject]) == 0
+    numbers = list(range(n_amp)) if zero_based else list(range(1, n_amp + 1))
+    region_of = region_by_number(subject)
+    return {
+        "indices": [list(range(n_amp)) for _info in files_info],
+        "numbers": numbers,
+        "regions": [region_of.get(number, "") for number in numbers],
+        "names": [f"A-{number:03d}" for number in numbers],
+        "missing": [],
+    }
+
+
+def report_missing(subject, session, missing):
+    if not missing:
+        return
+    label = subject if session is None else f"{subject} {session}"
+    for recording, channel in missing:
+        print(
+            f"[MISSING] {label}: recording {recording} is missing channel {channel}"
+        )
+    dropped = list(dict.fromkeys(channel for _recording, channel in missing))
+    print(
+        f"[DROP] {label}: removed {', '.join(dropped)} "
+        "from every recording in this session"
+    )
+
+
+def write_merged(files_info, out_path, indices_per_file, numbers, regions, names=None):
     first = files_info[0]
     amp_axis = first["amp_time_axis"]
-    n_keep = len(indices)
+    n_keep = len(indices_per_file[0])
+    if any(len(indices) != n_keep for indices in indices_per_file):
+        raise ValueError("aligned amplifier channel counts differ")
     n_time = sum(info["n_amp_time"] for info in files_info)
     amp_shape = (n_keep, n_time) if amp_axis == 1 else (n_time, n_keep)
 
@@ -289,7 +541,7 @@ def write_merged(files_info, out_path, indices, numbers, regions):
         with h5py.File(tmp, "w") as out:
             amp = out.create_dataset("amplifier_data", shape=amp_shape, dtype=amp_dtype)
             written = 0
-            for info in files_info:
+            for info, indices in zip(files_info, indices_per_file):
                 written = copy_blocks(
                     info["path"], "amplifier_data", amp_axis, indices, amp, written
                 )
@@ -307,9 +559,10 @@ def write_merged(files_info, out_path, indices, numbers, regions):
             text = h5py.string_dtype(encoding="utf-8")
             out.create_dataset("channel_number", data=np.asarray(numbers, dtype=np.int32))
             out.create_dataset("brain_region", data=np.asarray(regions, dtype=text))
-            if usable(first["amp_names"]):
-                kept_names = [first["amp_names"][i] for i in indices]
-                out.create_dataset("amplifier_channel_names", data=np.asarray(kept_names, dtype=text))
+            if names:
+                out.create_dataset(
+                    "amplifier_channel_names", data=np.asarray(names, dtype=text)
+                )
             source = [info.get("source_name", info["path"].name) for info in files_info]
             out.create_dataset("source_files", data=np.asarray(source, dtype=text))
         tmp.replace(out_path)
@@ -320,6 +573,45 @@ def write_merged(files_info, out_path, indices, numbers, regions):
     return n_keep, n_time
 
 
+def emit_merged(subject, session, files_info, out_path):
+    """Align, report any vanished channel, and write the merged file."""
+    label = subject if session is None else f"{subject} {session}"
+    verb = "not written" if len(files_info) == 1 else "not merged"
+    detail, reasons = mismatch_lines(files_info)
+    for line in detail:
+        print(line)
+    plan, err = plan_amplifier(subject, files_info)
+    if err:
+        print(f"[STOP] {label}: {verb}.")
+        print(f"  {err}")
+        return False
+    report_missing(subject, session, plan["missing"])
+    if reasons:
+        print(f"[STOP] {label}: {verb}.")
+        for line in reasons:
+            print(f"  {line}")
+        return False
+    if not usable(files_info[0]["amp_names"]):
+        print(position_message(plan["numbers"]))
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    n_keep, n_time = write_merged(
+        files_info,
+        out_path,
+        plan["indices"],
+        plan["numbers"],
+        plan["regions"],
+        plan["names"],
+    )
+    print(f"[WROTE] {out_path}")
+    if len(files_info) == 1:
+        source = recording_name(files_info[0])
+        print(f"  single file, no concatenation; source {source}")
+    print(f"  amplifier_channels={n_keep} samples={n_time} files={len(files_info)}")
+    for start, end, region in REGIONS[subject]:
+        print(f"  {region}: {start}-{end}")
+    return True
+
+
 def raw_directory(subject, session, root):
     if session is None:
         return root / subject
@@ -328,6 +620,10 @@ def raw_directory(subject, session, root):
 
 def output_path(subject, root):
     return root / subject / f"{subject}.mat"
+
+
+def session_output_path(subject, session, root):
+    return root / subject / session / f"{subject}_{session}.mat"
 
 
 def text_list(dataset):
@@ -462,11 +758,11 @@ def list_raw_mats(directory, out_path, other_names=False):
     return [p for p in mats if skipped is None or p.resolve() != skipped]
 
 
-def write_one(subject, src, out_path):
-    """Select this subject's channels from one raw file and write out_path."""
-    numbers, regions = wanted(subject)
+def write_one(subject, src, out_path, session=None):
+    """Convert one raw file if needed and write the merged layout."""
     converted = None
     read_path = src
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         if not h5py.is_hdf5(str(src)):
             converted = out_path.with_name(out_path.name + ".legacy.h5")
@@ -475,32 +771,10 @@ def write_one(subject, src, out_path):
             print(f"  transformed {src.name} from MATLAB into HDF5")
         info = inspect_file(read_path)
         info["source_name"] = src.name
-        detail, reasons = mismatch_lines([info])
-        for line in detail:
-            print(line)
-        if reasons:
-            print(f"[STOP] {subject}: not written.")
-            for line in reasons:
-                print(f"  {line}")
-            return False
-        indices, how = channel_indices(info, numbers)
-        if indices is None:
-            print(f"[STOP] {subject}: not written.")
-            print(f"  {how}")
-            return False
-        if how == "position":
-            print("  channel names were not found; selected channels by 1-based position")
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        n_keep, n_time = write_merged([info], out_path, indices, numbers, regions)
+        return emit_merged(subject, session, [info], out_path)
     finally:
         if converted is not None and converted.exists():
             converted.unlink()
-    print(f"[WROTE] {out_path}")
-    print(f"  single file, no concatenation; source {src.name}")
-    print(f"  amplifier_channels={n_keep} samples={n_time}")
-    for start, end, region in REGIONS[subject]:
-        print(f"  {region}: {start}-{end}")
-    return True
 
 
 def place_single(subject, session, root):
@@ -572,41 +846,101 @@ def merge_subject(subject, session, root):
         print(f"[STOP] {subject}: could not read chunks: {exc}")
         return False
 
-    detail, reasons = mismatch_lines(files_info)
-    for line in detail:
-        print(line)
-    if reasons:
-        print(f"[STOP] {subject}: not merged.")
-        for line in reasons:
-            print(f"  {line}")
+    return emit_merged(subject, session, files_info, out_path)
+
+
+def open_chunk(src, scratch, index):
+    """Return (info, temp_path or None). Legacy mats are converted into scratch."""
+    if h5py.is_hdf5(str(src)):
+        info = inspect_file(src)
+        info["source_name"] = src.name
+        return info, None
+    scratch.mkdir(parents=True, exist_ok=True)
+    converted = scratch / f"{index:02d}_{src.stem}.h5"
+    convert_legacy_mat(src, converted)
+    print(f"  transformed {src.name} from MATLAB into HDF5")
+    info = inspect_file(converted)
+    info["source_name"] = src.name
+    return info, converted
+
+
+def merge_listed(subject, session, paths, out_path):
+    """Merge one session from an explicit file list. One file is not concatenated."""
+    label = f"{subject} {session}"
+    print(f"\n{label}")
+    if len(paths) < 1:
+        print(f"[STOP] {label}: no raw files listed")
         return False
-
-    numbers, regions = wanted(subject)
-    indices, how = channel_indices(files_info[0], numbers)
-    if indices is None:
-        print(f"[STOP] {subject}: not merged.")
-        print(f"  {how}")
+    missing = [path for path in paths if not path.is_file()]
+    if missing:
+        print(f"[STOP] {label}: raw file not found: {missing[0]}")
         return False
-    if how == "position":
-        print("  channel names were not found; selected channels by 1-based position")
+    if len(paths) == 1:
+        print("  one raw file: select channels and write the merged-file layout")
+        try:
+            return write_one(subject, paths[0], out_path, session=session)
+        except Exception as exc:
+            print(f"[STOP] {label}: could not read chunks: {exc}")
+            return False
 
-    n_keep, n_time = write_merged(files_info, out_path, indices, numbers, regions)
-    print(f"[WROTE] {out_path}")
-    print(f"  amplifier_channels={n_keep} samples={n_time} files={len(mats)}")
-    for start, end, region in REGIONS[subject]:
-        print(f"  {region}: {start}-{end}")
-    return True
+    scratch = out_path.parent / f".{out_path.stem}.scratch"
+    temps = []
+    try:
+        files_info = []
+        for index, src in enumerate(paths):
+            info, temp = open_chunk(src, scratch, index)
+            files_info.append(info)
+            if temp is not None:
+                temps.append(temp)
+        return emit_merged(subject, session, files_info, out_path)
+    except Exception as exc:
+        print(f"[STOP] {label}: could not read chunks: {exc}")
+        return False
+    finally:
+        for temp in temps:
+            if temp.exists():
+                temp.unlink()
+        if scratch.exists():
+            try:
+                scratch.rmdir()
+            except OSError:
+                pass
 
 
-def main():
+def merge_v2(root=ROOT):
     ok = True
     for subject, session in SUBJECTS:
         if subject in SINGLE_FILE_SUBJECTS:
-            done = place_single(subject, session, ROOT)
+            done = place_single(subject, session, root)
         else:
-            done = merge_subject(subject, session, ROOT)
+            done = merge_subject(subject, session, root)
         if not done:
             ok = False
+    return ok
+
+
+def merge_early(root=ROOT):
+    ok = True
+    for subject, session, paths in EARLY_SESSIONS:
+        out_path = session_output_path(subject, session, root)
+        if not merge_listed(subject, session, paths, out_path):
+            ok = False
+    return ok
+
+
+def main(argv=None):
+    if argv is None:
+        argv = sys.argv
+    if len(argv) > 2:
+        raise SystemExit("usage: python merge_subject_mats.py [all|v2|early]")
+    which = argv[1] if len(argv) == 2 else "all"
+    if which not in {"all", "v2", "early"}:
+        raise SystemExit("usage: python merge_subject_mats.py [all|v2|early]")
+    ok = True
+    if which in {"all", "v2"}:
+        ok = merge_v2() and ok
+    if which in {"all", "early"}:
+        ok = merge_early() and ok
     if not ok:
         raise SystemExit(1)
 
