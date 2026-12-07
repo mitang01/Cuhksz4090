@@ -16,15 +16,28 @@ The overview plot for that channel is written to:
 This is the default positive-spike pass. The folder name sort_pos_simple
 is the label Combinato stores.
 
-There are 304 kept channels. The cluster still allows 64 CPUs and 64 GB
-at once. The channels are split into 38 jobs with 8 channels each, and
-each job is allowed 4 hours:
+There are 304 kept channels for sub-007 through sub-012. Those channels
+are split into 38 jobs with 8 channels each:
 
   python combinato_step1.py 1 38
   python combinato_step1.py 2 38
 
+sub-004, sub-005, and sub-006 add 12 sessions and 768 kept channels.
+Pass early so those sessions are sorted, and sub-007 through sub-012
+are left as they are:
+
+  python combinato_step1.py 1 96 early
+
+Each early session has its own result folder, for example:
+
+  /share/home/mitan/combinato_result/word_boun/sub-004/ses-01/A-000/overview/
+  /share/home/mitan/combinato_result/word_boun/sub-005/ses-06/A-065/overview/
+
 JOB is 1-based. Each job writes its own channel folders, so different
 jobs can run at the same time. Results stay under combinato_result/word_boun.
+The early array is 96 jobs of 8 channels. combinato_step1_sub004_006.sbatch
+submits that array with the same 8 CPUs, 8 GB, gpu3node, gpu05, and
+8-hour limit as combinato_step1.sbatch.
 """
 
 import os
@@ -36,6 +49,8 @@ from pathlib import Path
 import h5py
 import numpy as np
 
+from merge_subject_mats import EARLY_SESSIONS, session_output_path, wanted
+
 DATA_ROOT = Path("/share/workspace3/ieeg/micro/word_boun_perce_v2")
 RESULT_ROOT = Path("/share/home/mitan/combinato_result/word_boun")
 SUBJECTS = ["sub-007", "sub-008", "sub-009", "sub-010", "sub-011", "sub-012"]
@@ -46,6 +61,9 @@ BLOCK = 200000
 # 64+64+48+32+32+64 kept channels. 8 channels in each of 38 jobs.
 EXPECTED_CHANNELS = 304
 N_JOBS = 38
+# 64 channels in each of 3 + 6 + 3 sessions. 8 channels in each of 96 jobs.
+EARLY_CHANNELS = sum(len(wanted(subject)[0]) for subject, _session, _paths in EARLY_SESSIONS)
+EARLY_JOBS = 96
 COMMANDS = (
     "css-extract",
     "css-mask-artifacts",
@@ -152,34 +170,52 @@ def sort_channel(subject, number, region, merged, axis, index, result_root, run_
     return True
 
 
-def collect_tasks(data_root=DATA_ROOT):
+def recordings_for(cohort, data_root):
+    """Return (result_key, merged_path) in job order."""
+    if cohort == "v2":
+        return [
+            (subject, data_root / subject / f"{subject}.mat")
+            for subject in SUBJECTS
+        ]
+    if cohort == "early":
+        return [
+            (f"{subject}/{session}", session_output_path(subject, session, data_root))
+            for subject, session, _paths in EARLY_SESSIONS
+        ]
+    raise SystemExit("cohort must be v2 or early")
+
+
+def collect_tasks(data_root=DATA_ROOT, cohort="v2"):
     tasks = []
-    for subject in SUBJECTS:
-        merged = data_root / subject / f"{subject}.mat"
+    for key, merged in recordings_for(cohort, data_root):
         if not merged.is_file():
-            print(f"[STOP] {subject}: merged file not found: {merged}")
+            print(f"[STOP] {key}: merged file not found: {merged}")
             continue
         try:
             numbers, regions, axis = channel_list(merged)
         except Exception as exc:
-            print(f"[STOP] {subject}: {exc}")
+            print(f"[STOP] {key}: {exc}")
             continue
         for index, (number, region) in enumerate(zip(numbers, regions)):
-            tasks.append((subject, number, region, merged, axis, index))
+            tasks.append((key, number, region, merged, axis, index))
     return tasks
 
 
 def parse_job(argv):
-    """Return (job, n_jobs). No arguments means one job that runs every channel."""
+    """Return (job, n_jobs, cohort). No arguments sorts every v2 channel in one job."""
+    usage = "usage: python combinato_step1.py [JOB N_JOBS [v2|early]]"
     if len(argv) == 1:
-        return 1, 1
-    if len(argv) != 3:
-        raise SystemExit("usage: python combinato_step1.py [JOB N_JOBS]")
+        return 1, 1, "v2"
+    if len(argv) not in (3, 4):
+        raise SystemExit(usage)
     job = int(argv[1])
     n_jobs = int(argv[2])
+    cohort = argv[3] if len(argv) == 4 else "v2"
+    if cohort not in {"v2", "early"}:
+        raise SystemExit(usage)
     if n_jobs < 1 or job < 1 or job > n_jobs:
         raise SystemExit("JOB must be from 1 to N_JOBS")
-    return job, n_jobs
+    return job, n_jobs, cohort
 
 
 def slice_tasks(tasks, job, n_jobs):
@@ -192,10 +228,15 @@ def slice_tasks(tasks, job, n_jobs):
 def main(argv=None, data_root=DATA_ROOT, result_root=RESULT_ROOT, run_cmd=run):
     if argv is None:
         argv = sys.argv
-    job, n_jobs = parse_job(argv)
-    tasks = collect_tasks(data_root)
-    if n_jobs == N_JOBS and len(tasks) != EXPECTED_CHANNELS:
-        print(f"[WARN] expected {EXPECTED_CHANNELS} channels for {N_JOBS} jobs, found {len(tasks)}")
+    job, n_jobs, cohort = parse_job(argv)
+    tasks = collect_tasks(data_root, cohort)
+    expected = {"v2": (N_JOBS, EXPECTED_CHANNELS), "early": (EARLY_JOBS, EARLY_CHANNELS)}
+    jobs_expected, channels_expected = expected[cohort]
+    if n_jobs == jobs_expected and len(tasks) != channels_expected:
+        print(
+            f"[WARN] expected {channels_expected} channels for {n_jobs} jobs, "
+            f"found {len(tasks)}"
+        )
     chosen = slice_tasks(tasks, job, n_jobs)
     print(f"[JOB] {job}/{n_jobs} channels={len(chosen)} of {len(tasks)}")
     if not chosen:

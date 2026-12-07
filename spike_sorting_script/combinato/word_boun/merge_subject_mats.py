@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Merge word_boun_perce_v2 Intan .mat chunks into one file per subject.
+"""Merge word_boun Intan .mat chunks into one file per recording.
 
 Only the microwire channels listed in REGIONS are kept. Channel numbers
-are 1-based and match Intan names such as A-017. Output, when the chunks
+match Intan names such as A-017. sub-007 through sub-012 and sub-005
+and sub-006 are 1-based. sub-004 starts at A-000. Output, when the chunks
 match and every requested channel is present:
 
   /share/workspace3/ieeg/micro/word_boun_perce_v2/sub-007/sub-007.mat
@@ -32,12 +33,38 @@ session directory.
 Sorting results are not written here. combinato_step1.py writes those
 under /share/home/mitan/combinato_result/word_boun.
 
+sub-004, sub-005, and sub-006 each have several recordings. A session
+is merged on its own, in the order listed in EARLY_SESSIONS. A session with one
+file is converted and channel-selected, not concatenated. Merged files
+are written next to the later subjects, for example:
+
+  /share/workspace3/ieeg/micro/word_boun_perce_v2/sub-004/ses-01/sub-004_ses-01.mat
+  /share/workspace3/ieeg/micro/word_boun_perce_v2/sub-005/ses-06/sub-005_ses-06.mat
+
+Channel labels, from the mountainsort notes for these amplifiers:
+
+  sub-004 is A-000..A-079. Kept wires are A-000..A-015 Amygdala,
+  A-016..A-031 HG, A-032..A-047 ATL, A-048..A-063 VmPFC.
+  A-064..A-079 are not assigned.
+  sub-005 is A-001..A-128. Kept wires are A-065..A-080 ATL,
+  A-081..A-096 HG, A-097..A-112 VmPFC, A-113..A-128 Amygdala.
+  sub-006 is A-001..A-128. Kept wires are A-065..A-080 ATL,
+  A-081..A-096 HG, A-097..A-112 Amygdala, A-113..A-128 VmPFC.
+
+Run from this directory:
+
+  python merge_subject_mats.py early
+
+No argument merges sub-007 through sub-012 and then these sessions.
+v2 merges only sub-007 through sub-012.
+
 If amplifier channel counts, digital channel counts, or channel names
-disagree inside one subject, or a requested channel is missing, that
-subject is skipped and the reason is printed. Other subjects continue.
+disagree inside one recording, or a requested channel is missing, that
+recording is skipped and the reason is printed. Other recordings continue.
 """
 
 import shutil
+import sys
 from pathlib import Path
 
 import h5py
@@ -56,7 +83,61 @@ SUBJECTS = [
 ]
 # One raw .mat. Do not concatenate. Still write <subject>/<subject>.mat.
 SINGLE_FILE_SUBJECTS = {"sub-008"}
-# Inclusive 1-based channel numbers.
+# sub-004..006 raw files. Each session is one recording. Paths are listed
+# in concatenation order. A one-file session is converted, not concatenated.
+V1 = Path("/share/workspace3/ieeg/micro/word_boun_perce_v1")
+SUB5 = Path("/share/workspace2/tangmi/20260120-20260123/0121/bistable_sub5")
+DAY0123 = Path("/share/workspace2/tangmi/20260120-20260123/0123")
+EARLY_SESSIONS = [
+    ("sub-004", "ses-01", [
+        V1 / "sub-004" / "1" / "Temp_251230_130425.mat",
+        V1 / "sub-004" / "1" / "Temp_251230_131425.mat",
+    ]),
+    ("sub-004", "ses-02", [
+        V1 / "sub-004" / "2" / "Temp_251230_131937.mat",
+        V1 / "sub-004" / "2" / "Temp_251230_132937.mat",
+    ]),
+    ("sub-004", "ses-03", [
+        V1 / "sub-004" / "3" / "Temp_251230_144706.mat",
+        V1 / "sub-004" / "3" / "Temp_251230_145706.mat",
+    ]),
+    ("sub-005", "ses-01", [
+        SUB5 / "Temp_260121_095012" / "Temp_260121_095012.mat",
+        SUB5 / "Temp_260121_095012" / "Temp_260121_100012.mat",
+    ]),
+    ("sub-005", "ses-02", [
+        SUB5 / "Temp_260121_103639" / "Temp_260121_103639.mat",
+        SUB5 / "Temp_260121_103639" / "Temp_260121_104639.mat",
+    ]),
+    ("sub-005", "ses-03", [
+        SUB5 / "Temp_260121_104824" / "Temp_260121_104824.mat",
+        SUB5 / "Temp_260121_104824" / "Temp_260121_105825.mat",
+    ]),
+    ("sub-005", "ses-04", [
+        SUB5 / "Temp_260121_105933" / "Temp_260121_105933.mat",
+        SUB5 / "Temp_260121_105933" / "Temp_260121_110933.mat",
+    ]),
+    ("sub-005", "ses-05", [
+        SUB5 / "Temp_260121_125018" / "Temp_260121_125018.mat",
+        SUB5 / "Temp_260121_125018" / "Temp_260121_130018.mat",
+    ]),
+    ("sub-005", "ses-06", [
+        SUB5 / "Temp_260121_130023" / "Temp_260121_130023.mat",
+    ]),
+    ("sub-006", "ses-01", [
+        DAY0123 / "bistable_sub6_1" / "Temp_260123_115236" / "Temp_260123_115236.mat",
+        DAY0123 / "bistable_sub6_1" / "Temp_260123_115236" / "Temp_260123_120236.mat",
+    ]),
+    ("sub-006", "ses-02", [
+        DAY0123 / "bistable_sub6_2" / "Temp_260123_120327" / "Temp_260123_120327.mat",
+        DAY0123 / "bistable_sub6_2" / "Temp_260123_120327" / "Temp_260123_121328.mat",
+    ]),
+    ("sub-006", "ses-03", [
+        DAY0123 / "bistable_sub6_3" / "Temp_260123_121427" / "Temp_260123_121427.mat",
+    ]),
+]
+# Inclusive channel labels. sub-007..012 and sub-005..006 are 1-based
+# Intan names (A-017, A-065). sub-004 names start at A-000.
 REGIONS = {
     "sub-007": [
         (17, 32, "ATL"),
@@ -89,6 +170,24 @@ REGIONS = {
         (33, 48, "Amygdala"),
         # Same VmPFC spelling as the other subjects.
         (49, 64, "VmPFC"),
+    ],
+    "sub-004": [
+        (0, 15, "Amygdala"),
+        (16, 31, "HG"),
+        (32, 47, "ATL"),
+        (48, 63, "VmPFC"),
+    ],
+    "sub-005": [
+        (65, 80, "ATL"),
+        (81, 96, "HG"),
+        (97, 112, "VmPFC"),
+        (113, 128, "Amygdala"),
+    ],
+    "sub-006": [
+        (65, 80, "ATL"),
+        (81, 96, "HG"),
+        (97, 112, "Amygdala"),
+        (113, 128, "VmPFC"),
     ],
 }
 BLOCK = 200000
@@ -202,10 +301,24 @@ def channel_indices(info, numbers):
         if missing:
             return None, f"requested channels not in file: {missing}"
         return [by_number[n] for n in numbers], "name"
+    # sub-004 labels are A-000..A-079, so a missing name list is 0-based.
+    zero_based = bool(numbers) and min(numbers) == 0
+    if zero_based:
+        missing = [n for n in numbers if n < 0 or n >= info["n_amp"]]
+        if missing:
+            last = info["n_amp"] - 1
+            return None, f"requested channels outside 0..{last}: {missing}"
+        return list(numbers), "position"
     missing = [n for n in numbers if n < 1 or n > info["n_amp"]]
     if missing:
         return None, f"requested channels outside 1..{info['n_amp']}: {missing}"
     return [n - 1 for n in numbers], "position"
+
+
+def position_message(numbers):
+    if numbers and min(numbers) == 0:
+        return "  channel names were not found; selected channels by 0-based label position"
+    return "  channel names were not found; selected channels by 1-based position"
 
 
 def mismatch_lines(files_info):
@@ -328,6 +441,10 @@ def raw_directory(subject, session, root):
 
 def output_path(subject, root):
     return root / subject / f"{subject}.mat"
+
+
+def session_output_path(subject, session, root):
+    return root / subject / session / f"{subject}_{session}.mat"
 
 
 def text_list(dataset):
@@ -462,8 +579,9 @@ def list_raw_mats(directory, out_path, other_names=False):
     return [p for p in mats if skipped is None or p.resolve() != skipped]
 
 
-def write_one(subject, src, out_path):
+def write_one(subject, src, out_path, label=None):
     """Select this subject's channels from one raw file and write out_path."""
+    label = subject if label is None else label
     numbers, regions = wanted(subject)
     converted = None
     read_path = src
@@ -479,17 +597,17 @@ def write_one(subject, src, out_path):
         for line in detail:
             print(line)
         if reasons:
-            print(f"[STOP] {subject}: not written.")
+            print(f"[STOP] {label}: not written.")
             for line in reasons:
                 print(f"  {line}")
             return False
         indices, how = channel_indices(info, numbers)
         if indices is None:
-            print(f"[STOP] {subject}: not written.")
+            print(f"[STOP] {label}: not written.")
             print(f"  {how}")
             return False
         if how == "position":
-            print("  channel names were not found; selected channels by 1-based position")
+            print(position_message(numbers))
         out_path.parent.mkdir(parents=True, exist_ok=True)
         n_keep, n_time = write_merged([info], out_path, indices, numbers, regions)
     finally:
@@ -588,7 +706,7 @@ def merge_subject(subject, session, root):
         print(f"  {how}")
         return False
     if how == "position":
-        print("  channel names were not found; selected channels by 1-based position")
+        print(position_message(numbers))
 
     n_keep, n_time = write_merged(files_info, out_path, indices, numbers, regions)
     print(f"[WROTE] {out_path}")
@@ -598,15 +716,120 @@ def merge_subject(subject, session, root):
     return True
 
 
-def main():
+def open_chunk(src, scratch, index):
+    """Return (info, temp_path or None). Legacy mats are converted into scratch."""
+    if h5py.is_hdf5(str(src)):
+        info = inspect_file(src)
+        info["source_name"] = src.name
+        return info, None
+    scratch.mkdir(parents=True, exist_ok=True)
+    converted = scratch / f"{index:02d}_{src.stem}.h5"
+    convert_legacy_mat(src, converted)
+    print(f"  transformed {src.name} from MATLAB into HDF5")
+    info = inspect_file(converted)
+    info["source_name"] = src.name
+    return info, converted
+
+
+def merge_listed(subject, session, paths, out_path):
+    """Merge one session from an explicit file list. One file is not concatenated."""
+    label = f"{subject} {session}"
+    print(f"\n{label}")
+    if len(paths) < 1:
+        print(f"[STOP] {label}: no raw files listed")
+        return False
+    missing = [path for path in paths if not path.is_file()]
+    if missing:
+        print(f"[STOP] {label}: raw file not found: {missing[0]}")
+        return False
+    if len(paths) == 1:
+        print("  one raw file: select channels and write the merged-file layout")
+        try:
+            return write_one(subject, paths[0], out_path, label=label)
+        except Exception as exc:
+            print(f"[STOP] {label}: could not read chunks: {exc}")
+            return False
+
+    scratch = out_path.parent / f".{out_path.stem}.scratch"
+    temps = []
+    try:
+        files_info = []
+        for index, src in enumerate(paths):
+            info, temp = open_chunk(src, scratch, index)
+            files_info.append(info)
+            if temp is not None:
+                temps.append(temp)
+        detail, reasons = mismatch_lines(files_info)
+        for line in detail:
+            print(line)
+        if reasons:
+            print(f"[STOP] {label}: not merged.")
+            for line in reasons:
+                print(f"  {line}")
+            return False
+        numbers, regions = wanted(subject)
+        indices, how = channel_indices(files_info[0], numbers)
+        if indices is None:
+            print(f"[STOP] {label}: not merged.")
+            print(f"  {how}")
+            return False
+        if how == "position":
+            print(position_message(numbers))
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        n_keep, n_time = write_merged(files_info, out_path, indices, numbers, regions)
+    except Exception as exc:
+        print(f"[STOP] {label}: could not read chunks: {exc}")
+        return False
+    finally:
+        for temp in temps:
+            if temp.exists():
+                temp.unlink()
+        if scratch.exists():
+            try:
+                scratch.rmdir()
+            except OSError:
+                pass
+    print(f"[WROTE] {out_path}")
+    print(f"  amplifier_channels={n_keep} samples={n_time} files={len(paths)}")
+    for start, end, region in REGIONS[subject]:
+        print(f"  {region}: {start}-{end}")
+    return True
+
+
+def merge_v2(root=ROOT):
     ok = True
     for subject, session in SUBJECTS:
         if subject in SINGLE_FILE_SUBJECTS:
-            done = place_single(subject, session, ROOT)
+            done = place_single(subject, session, root)
         else:
-            done = merge_subject(subject, session, ROOT)
+            done = merge_subject(subject, session, root)
         if not done:
             ok = False
+    return ok
+
+
+def merge_early(root=ROOT):
+    ok = True
+    for subject, session, paths in EARLY_SESSIONS:
+        out_path = session_output_path(subject, session, root)
+        if not merge_listed(subject, session, paths, out_path):
+            ok = False
+    return ok
+
+
+def main(argv=None):
+    if argv is None:
+        argv = sys.argv
+    if len(argv) > 2:
+        raise SystemExit("usage: python merge_subject_mats.py [all|v2|early]")
+    which = argv[1] if len(argv) == 2 else "all"
+    if which not in {"all", "v2", "early"}:
+        raise SystemExit("usage: python merge_subject_mats.py [all|v2|early]")
+    ok = True
+    if which in {"all", "v2"}:
+        ok = merge_v2() and ok
+    if which in {"all", "early"}:
+        ok = merge_early() and ok
     if not ok:
         raise SystemExit(1)
 
