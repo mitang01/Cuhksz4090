@@ -1,32 +1,44 @@
 #!/usr/bin/env python3
-"""Merge the confirmed sub-012 emotion-rating session and report its triggers.
+"""Merge emotion-rating Intan chunks and report their triggers.
 
-The experimenter identified this session:
+The default run writes the confirmed sub-005 and sub-006 sessions next
+to sub-008:
 
-  /share/workspace3/ieeg/micro/Temp_260823_144306
-    Temp_260823_144306.mat
-    Temp_260823_145306.mat
-    Temp_260823_150306.mat
-    Temp_260823_151306.mat
-    Temp_260823_152306.mat
+  /share/workspace3/ieeg/micro/audio_emotion_rating_pcm_1/sub-005/sub-005.mat
+  /share/workspace3/ieeg/micro/audio_emotion_rating_pcm_1/sub-006/sub-006.mat
 
-The chunks are concatenated in time order and written to:
+sub-005 is Temp_260121_100822.mat then Temp_260121_101822.mat.
+sub-006 is Temp_260123_113330.mat then Temp_260123_114331.mat.
 
-  /share/workspace3/ieeg/micro/sub-012.mat
+amplifier_data keeps every amplifier channel present in every chunk.
+When a name such as A-008 is in one chunk and absent from the other,
+the script prints that recording and channel, then leaves the channel
+out of the merged file. The raw chunks are not edited. A 128-channel
+file and a 127-channel file therefore become a 127-channel sub-005.mat.
+A count mismatch without channel names, or shared names in a different
+order, is not merged.
 
-Kept microwires are the sub-012 map from word_boun: 1-16 ATL, 17-32 HG,
-33-48 Amygdala, 49-64 VmPFC. amplifier_data holds those channels.
-board_dig_in_data is copied in full. The merged file is HDF5.
+brain_region labels the same microwire banks as word_boun. Other rows
+stay in the file with a blank region. board_dig_in_data is copied in
+full. The merged file is HDF5.
+
+Running `python merge_subject_mats.py sub-012` still merges the earlier
+sub-012 session to /share/workspace3/ieeg/micro/sub-012.mat. That file
+keeps only the sub-012 microwire map: 1-16 ATL, 17-32 HG, 33-48
+Amygdala, 49-64 VmPFC.
 
 The script prints a table of rising edges on board_dig_in_data (the Intan
 digital input, also called broad_dig_in), with one column per chunk. It
 also saves a timeline of those edges, one row per digital channel, time
 running left to right as during collection:
 
-  /share/workspace3/ieeg/micro/sub-012_dig_in_edges.png
+  /share/workspace3/ieeg/micro/audio_emotion_rating_pcm_1/sub-005/sub-005_dig_in_edges.png
+
+The sub-012 run saves /share/workspace3/ieeg/micro/sub-012_dig_in_edges.png.
 """
 
 import re
+import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -36,6 +48,39 @@ import numpy as np
 SUBJECT = "sub-012"
 OUT = Path("/share/workspace3/ieeg/micro") / f"{SUBJECT}.mat"
 FIG = OUT.with_name(f"{SUBJECT}_dig_in_edges.png")
+DATA_ROOT = Path("/share/workspace3/ieeg/micro/audio_emotion_rating_pcm_1")
+# Same microwire banks as word_boun. Rows outside these ranges are kept
+# and stored with a blank brain_region.
+SUBJECT_REGIONS = {
+    "sub-005": [
+        (65, 80, "ATL"),
+        (81, 96, "HG"),
+        (97, 112, "VmPFC"),
+        (113, 128, "Amygdala"),
+    ],
+    "sub-006": [
+        (65, 80, "ATL"),
+        (81, 96, "HG"),
+        (97, 112, "Amygdala"),
+        (113, 128, "VmPFC"),
+    ],
+}
+SESSIONS = [
+    (
+        "sub-005",
+        [
+            Path("/share/workspace2/tangmi/20260120-20260123/0121/3/Temp_260121_100822/Temp_260121_100822.mat"),
+            Path("/share/workspace2/tangmi/20260120-20260123/0121/3/Temp_260121_100822/Temp_260121_101822.mat"),
+        ],
+    ),
+    (
+        "sub-006",
+        [
+            Path("/share/workspace2/tangmi/20260120-20260123/0123/3/Temp_260123_113330/Temp_260123_113330.mat"),
+            Path("/share/workspace2/tangmi/20260120-20260123/0123/3/Temp_260123_113330/Temp_260123_114331.mat"),
+        ],
+    ),
+]
 SR = 30000.0
 BLOCK = 200000
 # Edge indices are only stored up to this many inside the older scanner.
@@ -70,8 +115,16 @@ def channel_names(h5, group_key):
     if key is None:
         return []
     names = []
-    for ref in np.asarray(group[key], dtype=object).ravel():
-        arr = np.asarray(h5[ref]).ravel()
+    try:
+        refs = np.asarray(group[key], dtype=object).ravel()
+    except (OSError, ValueError, TypeError, KeyError):
+        return []
+    for ref in refs:
+        try:
+            arr = np.asarray(h5[ref]).ravel()
+        except (OSError, ValueError, TypeError, KeyError):
+            names.append("")
+            continue
         if arr.dtype.kind in {"U", "S"}:
             names.append("".join(str(x) for x in arr).strip())
         elif np.issubdtype(arr.dtype, np.integer):
@@ -169,7 +222,7 @@ def channel_indices(info, numbers):
     return [n - 1 for n in numbers], "position"
 
 
-def mismatch_lines(files_info):
+def mismatch_lines(files_info, include_amplifier=True):
     detail = []
     reasons = []
     for info in files_info:
@@ -180,16 +233,18 @@ def mismatch_lines(files_info):
             f"dig_channels={dig} shape={info['amp_shape']}"
         )
 
-    n_amp = {info["n_amp"] for info in files_info}
-    if len(n_amp) != 1:
-        reasons.append(f"amplifier channel counts differ: {sorted(n_amp)}")
+    if include_amplifier:
+        n_amp = {info["n_amp"] for info in files_info}
+        if len(n_amp) != 1:
+            reasons.append(f"amplifier channel counts differ: {sorted(n_amp)}")
     if len({info["amp_time_axis"] for info in files_info}) != 1:
         reasons.append("amplifier array orientation differs across files")
 
-    amp_name_lists = [tuple(info["amp_names"]) for info in files_info]
-    if any(usable(names) for names in amp_name_lists):
-        if not all(usable(names) for names in amp_name_lists) or len(set(amp_name_lists)) != 1:
-            reasons.append("amplifier channel names differ or are missing in some files")
+    if include_amplifier:
+        amp_name_lists = [tuple(info["amp_names"]) for info in files_info]
+        if any(usable(names) for names in amp_name_lists):
+            if not all(usable(names) for names in amp_name_lists) or len(set(amp_name_lists)) != 1:
+                reasons.append("amplifier channel names differ or are missing in some files")
 
     has_dig = [info["n_dig"] is not None for info in files_info]
     if any(has_dig) and not all(has_dig):
@@ -233,10 +288,23 @@ def copy_blocks(src_path, key, time_axis, channel_index, out_ds, start):
     return written
 
 
-def write_merged(files_info, out_path, indices, numbers, regions):
+def index_lists(indices, n_files):
+    """One channel-index list, or one list per chunk."""
+    if indices and isinstance(indices[0], (list, tuple)):
+        lists = [list(item) for item in indices]
+        if len(lists) != n_files:
+            raise ValueError(f"expected {n_files} channel-index lists, got {len(lists)}")
+        return lists
+    return [list(indices) for _ in range(n_files)]
+
+
+def write_merged(files_info, out_path, indices, numbers, regions, names=None):
     first = files_info[0]
+    per_file = index_lists(indices, len(files_info))
     amp_axis = first["amp_time_axis"]
-    n_keep = len(indices)
+    n_keep = len(per_file[0])
+    if any(len(item) != n_keep for item in per_file):
+        raise ValueError("aligned amplifier channel counts differ")
     n_time = sum(info["n_amp_time"] for info in files_info)
     amp_shape = (n_keep, n_time) if amp_axis == 1 else (n_time, n_keep)
 
@@ -250,9 +318,9 @@ def write_merged(files_info, out_path, indices, numbers, regions):
         with h5py.File(tmp, "w") as out:
             amp = out.create_dataset("amplifier_data", shape=amp_shape, dtype=amp_dtype)
             written = 0
-            for info in files_info:
+            for info, kept in zip(files_info, per_file):
                 written = copy_blocks(
-                    info["path"], "amplifier_data", amp_axis, indices, amp, written
+                    info["path"], "amplifier_data", amp_axis, kept, amp, written
                 )
             if first["n_dig"] is not None:
                 dig_axis = first["dig_time_axis"]
@@ -268,8 +336,13 @@ def write_merged(files_info, out_path, indices, numbers, regions):
             text = h5py.string_dtype(encoding="utf-8")
             out.create_dataset("channel_number", data=np.asarray(numbers, dtype=np.int32))
             out.create_dataset("brain_region", data=np.asarray(regions, dtype=text))
-            if usable(first["amp_names"]):
-                kept_names = [first["amp_names"][i] for i in indices]
+            if names:
+                kept_names = list(names)
+            elif usable(first["amp_names"]):
+                kept_names = [first["amp_names"][i] for i in per_file[0]]
+            else:
+                kept_names = None
+            if kept_names:
                 out.create_dataset(
                     "amplifier_channel_names", data=np.asarray(kept_names, dtype=text)
                 )
@@ -804,6 +877,145 @@ def plot_rising_edges(rises, labels, infos, out_path, subject):
     plt.close(fig)
 
 
+def subject_output(subject):
+    return DATA_ROOT / subject / f"{subject}.mat"
+
+
+def subject_figure(subject):
+    return DATA_ROOT / subject / f"{subject}_dig_in_edges.png"
+
+
+def region_by_number(subject):
+    region_of = {}
+    for start, end, region in SUBJECT_REGIONS[subject]:
+        for number in range(start, end + 1):
+            region_of[number] = region
+    return region_of
+
+
+def label_kept_names(subject, names):
+    region_of = region_by_number(subject)
+    numbers = []
+    regions = []
+    seen = set()
+    for name in names:
+        number = name_number(name)
+        if number is None:
+            return None, f"could not read a channel number from name {name!r}"
+        if number in seen:
+            return None, f"channel number {number} appears twice"
+        seen.add(number)
+        numbers.append(number)
+        regions.append(region_of.get(number, ""))
+    return (numbers, regions), None
+
+
+def plan_amplifier(subject, files_info):
+    """Return (plan, error).
+
+    plan["missing"] is (recording name, channel name) for each chunk that
+    lacks a channel another chunk has. Those channels are omitted from
+    every chunk. Shared channels stay in the first chunk's order.
+    """
+    named = [
+        usable(info["amp_names"]) and len(info["amp_names"]) == info["n_amp"]
+        for info in files_info
+    ]
+    if any(named) and not all(named):
+        return None, (
+            "amplifier channel names are missing from some chunks, "
+            "so a vanished channel cannot be identified"
+        )
+    if all(named):
+        return plan_named_channels(subject, files_info)
+    counts = sorted({info["n_amp"] for info in files_info})
+    if len(counts) != 1:
+        return None, (
+            f"amplifier channel counts differ ({counts}) and channel names "
+            "are missing, so the vanished channel cannot be identified"
+        )
+    return plan_unnamed_channels(subject, files_info), None
+
+
+def plan_named_channels(subject, files_info):
+    lists = []
+    for info in files_info:
+        names = list(info["amp_names"])
+        if len(names) != len(set(names)):
+            return None, f"{info['path'].name} has a repeated amplifier channel name"
+        lists.append(names)
+    shared = set(lists[0])
+    for names in lists[1:]:
+        shared &= set(names)
+
+    def kept(names):
+        return [name for name in names if name in shared]
+
+    order = kept(lists[0])
+    if not order:
+        return None, "chunks share no amplifier channel names"
+    if any(kept(names) != order for names in lists):
+        return None, (
+            "shared amplifier channels are in different orders, "
+            "so this is not a vanished channel"
+        )
+    appeared = []
+    for names in lists:
+        for name in names:
+            if name not in shared and name not in appeared:
+                appeared.append(name)
+    missing = []
+    for name in appeared:
+        for info, names in zip(files_info, lists):
+            if name not in names:
+                missing.append((info["path"].name, name))
+    indices = []
+    for names in lists:
+        locate = {name: i for i, name in enumerate(names)}
+        indices.append([locate[name] for name in order])
+    labeled, err = label_kept_names(subject, order)
+    if err:
+        return None, err
+    numbers, regions = labeled
+    return {
+        "indices": indices,
+        "numbers": numbers,
+        "regions": regions,
+        "names": order,
+        "missing": missing,
+    }, None
+
+
+def plan_unnamed_channels(subject, files_info):
+    n_amp = files_info[0]["n_amp"]
+    numbers = list(range(1, n_amp + 1))
+    region_of = region_by_number(subject)
+    return {
+        "indices": [list(range(n_amp)) for _info in files_info],
+        "numbers": numbers,
+        "regions": [region_of.get(number, "") for number in numbers],
+        "names": [f"A-{number:03d}" for number in numbers],
+        "missing": [],
+    }
+
+
+def report_missing(subject, files_info, missing):
+    counts = ", ".join(
+        f"{info['path'].name}={info['n_amp']}" for info in files_info
+    )
+    print(f"[CHECK] {subject}: amplifier channels {counts}")
+    if not missing:
+        print(f"[CHECK] {subject}: every chunk has the same amplifier channel names")
+        return
+    for recording, channel in missing:
+        print(f"[MISSING] {subject}: recording {recording} is missing channel {channel}")
+    dropped = list(dict.fromkeys(channel for _recording, channel in missing))
+    print(
+        f"[DROP] {subject}: removed {', '.join(dropped)} "
+        "from every chunk in this session"
+    )
+
+
 def not_written(subject, out_path, reason):
     print(f"[STOP] {subject}: {reason} {out_path} was not written.")
     if out_path.exists():
@@ -928,9 +1140,90 @@ def merge_session(directory, names, out_path, fig_path, subject):
     return write_subject(infos, out_path, subject)
 
 
-def main():
-    if not merge_session(RAW_DIR, RAW_NAMES, OUT, FIG, SUBJECT):
+def merge_paths(subject, paths, out_path, fig_path):
+    """Merge listed chunks, dropping any amplifier channel missing from one of them."""
+    print(subject)
+    print(f"merged file: {out_path}")
+    print(f"figure: {fig_path}")
+    paths = [Path(path) for path in paths]
+    missing = [path for path in paths if not path.is_file()]
+    for path in missing:
+        print(f"  missing {path}")
+    if missing:
+        not_written(subject, out_path, "a raw chunk is missing.")
+        return False
+    if len({path.resolve() for path in paths}) != len(paths):
+        not_written(subject, out_path, "a raw path is repeated.")
+        return False
+    if any(path.resolve() == out_path.resolve() for path in paths):
+        not_written(subject, out_path, "the output path is one of the raw inputs.")
+        return False
+    print("  order: " + ", ".join(path.name for path in paths))
+    try:
+        infos = load_infos(paths)
+    except Exception as exc:
+        print(f"[STOP] {subject}: could not read chunks: {exc}")
+        not_written(subject, out_path, "the chunks could not be read.")
+        return False
+    for info in infos:
+        dig = "none" if info["n_dig"] is None else str(info["n_dig"])
+        print(
+            f"  {info['path'].name}: amplifier_channels={info['n_amp']} "
+            f"amplifier_samples={info['n_amp_time']} "
+            f"dig_channels={dig} "
+            f"duration={info['n_amp_time'] / rate_of(info) / 60.0:.2f} min"
+        )
+    plan, err = plan_amplifier(subject, infos)
+    if err:
+        print(f"[STOP] {subject}: {err}")
+        not_written(subject, out_path, "the amplifier channels could not be aligned.")
+        return False
+    report_missing(subject, infos, plan["missing"])
+    _detail, reasons = mismatch_lines(infos, include_amplifier=False)
+    reported = False
+    if can_scan(infos):
+        reported = report_triggers(infos, fig_path, subject)
+    else:
+        print("board_dig_in_data cannot be concatenated across these chunks.")
+    if reasons:
+        print(f"[STOP] {subject}: chunks do not match.")
+        for line in reasons:
+            print(f"  {line}")
+        not_written(subject, out_path, "the chunks do not match.")
+        return False
+    if not reported and any(info["n_dig"] is None for info in infos):
+        print("board_dig_in_data is missing, so no trigger figure was saved.")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    n_keep, n_time = write_merged(
+        infos,
+        out_path,
+        plan["indices"],
+        plan["numbers"],
+        plan["regions"],
+        plan["names"],
+    )
+    print(f"[WROTE] {out_path}")
+    print(f"  amplifier_channels={n_keep} samples={n_time} files={len(paths)}")
+    labeled = sum(1 for region in plan["regions"] if region)
+    print(f"  rows with a brain_region={labeled}")
+    return True
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv == ["sub-012"]:
+        if not merge_session(RAW_DIR, RAW_NAMES, OUT, FIG, SUBJECT):
+            raise SystemExit(1)
+        return 0
+    if argv:
+        raise SystemExit("usage: python merge_subject_mats.py [sub-012]")
+    ok = True
+    for subject, paths in SESSIONS:
+        if not merge_paths(subject, paths, subject_output(subject), subject_figure(subject)):
+            ok = False
+    if not ok:
         raise SystemExit(1)
+    return 0
 
 
 if __name__ == "__main__":
