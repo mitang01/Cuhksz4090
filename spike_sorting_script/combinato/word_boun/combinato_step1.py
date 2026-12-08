@@ -54,7 +54,13 @@ from pathlib import Path
 import h5py
 import numpy as np
 
-from merge_subject_mats import EARLY_SESSIONS, REGIONS, session_output_path, wanted
+from merge_subject_mats import (
+    EARLY_SESSIONS,
+    REGIONS,
+    session_output_path,
+    visit_channel,
+    wanted,
+)
 
 DATA_ROOT = Path("/share/workspace3/ieeg/micro/word_boun_perce_v2")
 RESULT_ROOT = Path("/share/home/mitan/combinato_result/word_boun")
@@ -62,7 +68,6 @@ SUBJECTS = ["sub-007", "sub-008", "sub-009", "sub-010", "sub-011", "sub-012"]
 SR = 30000.0
 # Intan ADC counts to microvolts. The merged files are still raw integers.
 SCALE_TO_UV = np.float32(0.195)
-BLOCK = 200000
 # 64+64+48+32+32+64 kept channels. 8 channels in each of 38 jobs.
 EXPECTED_CHANNELS = 304
 N_JOBS = 38
@@ -98,22 +103,26 @@ def time_axis(shape, n_channels):
 
 
 def write_continuous(merged, index, axis, out_path):
-    """One channel as HDF5 /data plus /sr, which css-extract --h5 reads."""
-    with h5py.File(merged, "r") as src, h5py.File(out_path, "w") as out:
+    """One channel as HDF5 /data plus /sr, which css-extract --h5 reads.
+
+    The channel is read in whole HDF5 chunks. A 200k-sample slice of a
+    MATLAB v7.3 file would decompress that channel's entire chunk on
+    every slice.
+    """
+    with h5py.File(merged, "r", rdcc_nbytes=1 << 20, rdcc_nslots=521) as src, h5py.File(
+        out_path, "w"
+    ) as out:
         amp = src["amplifier_data"]
-        n = amp.shape[axis]
+        n = int(amp.shape[axis])
         scale = SCALE_TO_UV if np.issubdtype(amp.dtype, np.integer) else np.float32(1)
         out.create_dataset("sr", data=np.array([SR], dtype=np.float64))
         data = out.create_dataset("data", shape=(n,), dtype=np.float32)
-        pos = 0
-        while pos < n:
-            take = min(BLOCK, n - pos)
-            if axis == 1:
-                piece = np.asarray(amp[index, pos:pos + take], dtype=np.float32)
-            else:
-                piece = np.asarray(amp[pos:pos + take, index], dtype=np.float32)
-            data[pos:pos + take] = piece * scale
-            pos += take
+
+        def store(pos, piece):
+            values = np.asarray(piece, dtype=np.float32).reshape(-1) * scale
+            data[pos:pos + values.size] = values
+
+        visit_channel(amp, axis, index, store)
 
 
 def channel_list(merged):
