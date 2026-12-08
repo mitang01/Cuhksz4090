@@ -567,6 +567,45 @@ def test_write_continuous_reads_a_channel_chunk_once(tmp_path):
     assert np.allclose(data, np.float32(1000) * combinato_step1.SCALE_TO_UV)
 
 
+def test_early_merge_jobs_are_one_session_each():
+    assert merge.EARLY_MERGE_JOBS == len(EARLY_SESSIONS) == 12
+    seen = []
+    for job in range(1, 13):
+        chosen = merge.early_slice(job, 12)
+        assert len(chosen) == 1
+        seen.append((chosen[0][0], chosen[0][1]))
+    assert seen[0] == ("sub-004", "ses-01")
+    assert seen[3] == ("sub-005", "ses-01")
+    assert seen[-1] == ("sub-006", "ses-03")
+    assert len(seen) == len(set(seen)) == 12
+    assert merge.parse_args(["merge_subject_mats.py", "early", "4", "12"]) == ("early", 4, 12)
+    assert merge.parse_args(["merge_subject_mats.py", "early"]) == ("early", None, None)
+    with pytest.raises(SystemExit):
+        merge.parse_args(["merge_subject_mats.py", "early", "13", "12"])
+    with pytest.raises(SystemExit):
+        merge.parse_args(["merge_subject_mats.py", "early", "1"])
+
+
+def test_finished_session_is_skipped(tmp_path, capsys):
+    names = [f"A-{i:03d}" for i in range(80)]
+    src = tmp_path / "raw" / "Temp_a.mat"
+    amp, dig = chunk(80, 4, 1)
+    write_hdf5(src, amp, names, dig)
+    root = tmp_path / "out"
+    sessions = [("sub-004", "ses-01", [src])]
+    assert merge.merge_early(root, sessions)
+    out = session_output_path("sub-004", "ses-01", root)
+    assert "[WROTE]" in capsys.readouterr().out
+    assert merge.early_output_ready(out, ["Temp_a.mat"], "sub-004")
+    assert not merge.early_output_ready(out, ["other.mat"], "sub-004")
+    mtime = out.stat().st_mtime_ns
+    assert merge.merge_early(root, sessions, job=1, n_jobs=12)
+    text = capsys.readouterr().out
+    assert f"[SKIP] {out} is already the merged file" in text
+    assert "[JOB] 1/12 sessions=1" in text
+    assert out.stat().st_mtime_ns == mtime
+
+
 def test_sbatch_arrays_stay_separate():
     folder = Path(__file__).resolve().parent
     early = (folder / "combinato_step1_sub004_006.sbatch").read_text()
@@ -579,3 +618,10 @@ def test_sbatch_arrays_stay_separate():
     assert "#SBATCH --array=1-38%8" in current
     assert 'python combinato_step1.py "${SLURM_ARRAY_TASK_ID}" 38' in current
     assert "early" not in current
+    merge_job = (folder / "merge_early_sub004_006.sbatch").read_text()
+    assert "#SBATCH --array=1-12%1" in merge_job
+    assert "#SBATCH --cpus-per-task=1" in merge_job
+    assert "#SBATCH --mem=8G" in merge_job
+    assert "#SBATCH --time=04:00:00" in merge_job
+    assert 'python merge_subject_mats.py early "${SLURM_ARRAY_TASK_ID}" 12' in merge_job
+    assert "sbatch merge_early_sub004_006.sbatch" in early

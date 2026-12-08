@@ -70,9 +70,18 @@ Channel labels, from the mountainsort notes for these amplifiers:
   sub-006 is A-001..A-128. Kept wires are A-065..A-080 ATL,
   A-081..A-096 HG, A-097..A-112 Amygdala, A-113..A-128 VmPFC.
 
-Run from this directory:
+Run all 12 sessions in one process:
 
   python merge_subject_mats.py early
+
+That is one long job. To keep a crash inside a single session, submit
+merge_early_sub004_006.sbatch. It runs 12 tasks, one session each, and
+only one task at a time (1 CPU, 8 GB). A finished session is skipped,
+so submitting the array again continues at the session that failed.
+
+  python merge_subject_mats.py early JOB 12
+
+JOB is 1-based. Task 1 is sub-004 ses-01 and task 12 is sub-006 ses-03.
 
 No argument merges sub-007 through sub-012 and then these sessions.
 v2 merges only sub-007 through sub-012.
@@ -82,9 +91,15 @@ disagree inside one recording, or a requested channel is missing, that
 recording is skipped and the reason is printed. Other recordings continue.
 """
 
+import os
 import shutil
 import sys
 from pathlib import Path
+
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
 
 import h5py
 import numpy as np
@@ -1114,33 +1129,111 @@ def merge_v2(root=ROOT):
     return ok
 
 
-def merge_early(root=ROOT):
-    print(
-        "Merging sub-004, sub-005, and sub-006. "
-        "Each [SIZE] line is the array that will be written.",
-        flush=True,
+# One array task per session in merge_early_sub004_006.sbatch.
+EARLY_MERGE_JOBS = len(EARLY_SESSIONS)
+USAGE = (
+    "usage: python merge_subject_mats.py [all|v2|early [JOB N_JOBS]]"
+)
+
+
+def early_slice(job, n_jobs, sessions=None):
+    """Return the sessions for one array task. JOB is 1-based."""
+    sessions = list(EARLY_SESSIONS if sessions is None else sessions)
+    n = len(sessions)
+    if n_jobs < 1 or n_jobs > n or job < 1 or job > n_jobs:
+        raise SystemExit(f"JOB must be from 1 to N_JOBS, and N_JOBS from 1 to {n}")
+    start = (job - 1) * n // n_jobs
+    stop = job * n // n_jobs
+    return sessions[start:stop]
+
+
+def early_output_ready(path, source_names, subject):
+    """True when this session file already came from these raw names.
+
+    A killed job leaves the previous session in place and a .mat.partial
+    for the one it was writing. The finished file is not written again.
+    """
+    if not path.is_file() or not h5py.is_hdf5(str(path)):
+        return False
+    try:
+        with h5py.File(path, "r") as h5:
+            if "amplifier_data" not in h5 or "source_files" not in h5:
+                return False
+            if "channel_number" not in h5 or "brain_region" not in h5:
+                return False
+            sources = text_list(h5["source_files"])
+            numbers = [int(x) for x in np.asarray(h5["channel_number"]).ravel()]
+            regions = text_list(h5["brain_region"])
+            shape = tuple(int(x) for x in h5["amplifier_data"].shape)
+    except Exception:
+        return False
+    if sources != list(source_names):
+        return False
+    if len(numbers) != len(regions) or len(set(numbers)) != len(numbers):
+        return False
+    if len(numbers) not in shape:
+        return False
+    by_number = dict(zip(numbers, regions))
+    wanted_numbers, wanted_regions = wanted(subject)
+    return all(
+        by_number.get(number) == region
+        for number, region in zip(wanted_numbers, wanted_regions)
     )
+
+
+def merge_early(root=ROOT, sessions=None, job=None, n_jobs=None):
+    chosen = list(EARLY_SESSIONS if sessions is None else sessions)
+    if job is None:
+        print(
+            "Merging sub-004, sub-005, and sub-006. "
+            "Each [SIZE] line is the array that will be written.",
+            flush=True,
+        )
+    else:
+        print(f"[JOB] {job}/{n_jobs} sessions={len(chosen)}", flush=True)
+        for subject, session, _paths in chosen:
+            print(f"  {subject} {session}", flush=True)
     ok = True
-    for subject, session, paths in EARLY_SESSIONS:
+    for subject, session, paths in chosen:
         out_path = session_output_path(subject, session, root)
+        names = [path.name for path in paths]
+        if early_output_ready(out_path, names, subject):
+            print(f"[SKIP] {out_path} is already the merged file", flush=True)
+            continue
         if not merge_listed(subject, session, paths, out_path):
             ok = False
     return ok
 
 
+def parse_args(argv):
+    """Return (which, job or None, n_jobs or None)."""
+    if len(argv) == 1:
+        return "all", None, None
+    if len(argv) == 2 and argv[1] in {"all", "v2", "early"}:
+        return argv[1], None, None
+    if len(argv) == 4 and argv[1] == "early":
+        try:
+            job = int(argv[2])
+            n_jobs = int(argv[3])
+        except ValueError:
+            raise SystemExit(USAGE) from None
+        early_slice(job, n_jobs)
+        return "early", job, n_jobs
+    raise SystemExit(USAGE)
+
+
 def main(argv=None):
     if argv is None:
         argv = sys.argv
-    if len(argv) > 2:
-        raise SystemExit("usage: python merge_subject_mats.py [all|v2|early]")
-    which = argv[1] if len(argv) == 2 else "all"
-    if which not in {"all", "v2", "early"}:
-        raise SystemExit("usage: python merge_subject_mats.py [all|v2|early]")
+    which, job, n_jobs = parse_args(argv)
     ok = True
     if which in {"all", "v2"}:
         ok = merge_v2() and ok
     if which in {"all", "early"}:
-        ok = merge_early() and ok
+        if job is None:
+            ok = merge_early() and ok
+        else:
+            ok = merge_early(sessions=early_slice(job, n_jobs), job=job, n_jobs=n_jobs) and ok
     if not ok:
         raise SystemExit(1)
 
