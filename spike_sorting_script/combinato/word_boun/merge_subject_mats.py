@@ -24,6 +24,14 @@ amplifier_data holds the kept channels. board_dig_in_data is copied in
 full when every chunk has it. channel_number and brain_region say which
 row is which. The merged file is HDF5. Read it with h5py.
 
+Each HDF5 chunk is read once. MATLAB v7.3 stores a channel as a long
+compressed chunk, so a short slice across every channel decompresses
+the whole recording, and the next slice does it again. That repeated
+read is what filled the node. The merged array is only the channels and
+samples stored in the files. Before writing, the script prints [SIZE]
+with that array's real size. It is about the same size as the raw
+files, and smaller when a channel is dropped.
+
 Raw folders:
 
   /share/workspace3/ieeg/micro/word_boun_perce_v2/sub-007/ses-01
@@ -201,7 +209,11 @@ REGIONS = {
         (113, 128, "VmPFC"),
     ],
 }
-BLOCK = 200000
+# A contiguous file is copied in pieces no larger than this.
+MAX_READ_BYTES = 256 * 1024 ** 2
+# One HDF5 chunk, read once. Larger than this is refused.
+HARD_READ_BYTES = 8 * 1024 ** 3
+PROGRESS_BYTES = 256 * 1024 ** 2
 
 
 def channel_names(h5, group_key):
@@ -368,24 +380,185 @@ def mismatch_lines(files_info):
     return detail, reasons
 
 
-def copy_blocks(src_path, key, time_axis, channel_index, out_ds, start):
-    written = start
-    index = np.asarray(channel_index, dtype=np.int64)
-    with h5py.File(src_path, "r") as src:
-        data = src[key]
-        n = data.shape[time_axis]
+def format_bytes(n):
+    n = int(n)
+    if n < 1024:
+        return f"{n} B"
+    if n < 1024 ** 2:
+        return f"{n / 1024:.1f} KiB"
+    if n < 1024 ** 3:
+        return f"{n / 1024 ** 2:.1f} MiB"
+    return f"{n / 1024 ** 3:.2f} GiB"
+
+
+def assert_output_fits(kind, out_bytes, source_bytes, disk_bytes):
+    """Refuse a write that invents samples or dwarfs the raw files.
+
+    disk_bytes is ignored when it is 0. Callers pass 0 for a compressed
+    source, because the uncompressed array is then legitimately larger
+    than the file.
+    """
+    if out_bytes > source_bytes:
+        raise RuntimeError(
+            f"refusing to write {format_bytes(out_bytes)} of {kind}; "
+            f"the source arrays contain {format_bytes(source_bytes)}"
+        )
+    if (
+        disk_bytes > 0
+        and out_bytes > disk_bytes * 8
+        and out_bytes > disk_bytes + (1 << 30)
+    ):
+        raise RuntimeError(
+            f"refusing to write {format_bytes(out_bytes)} of {kind}; "
+            f"the raw files are {format_bytes(disk_bytes)}"
+        )
+
+
+def array_is_compressed(path, key):
+    with h5py.File(path, "r") as h5:
+        if key not in h5:
+            return False
+        return bool(h5[key].compression)
+
+
+def _axis_range(selection, axis, length):
+    sel = selection[axis]
+    if isinstance(sel, slice):
+        start, stop, step = sel.indices(int(length))
+        if step != 1:
+            raise ValueError("HDF5 chunk is not contiguous")
+        return start, stop
+    index = int(sel)
+    return index, index + 1
+
+
+def _selection_nbytes(dataset, selection):
+    count = 1
+    for axis, length in enumerate(dataset.shape):
+        start, stop = _axis_range(selection, axis, length)
+        count *= stop - start
+    return count * int(dataset.dtype.itemsize)
+
+
+def _piece(block, time_axis, local_channel):
+    if time_axis == 1:
+        piece = block[local_channel]
+    else:
+        piece = block[:, local_channel]
+    return np.asarray(piece).reshape(-1)
+
+
+def _write_piece(out_ds, time_axis, out_row, time_pos, piece):
+    n = int(piece.size)
+    if n == 0:
+        return
+    if time_axis == 1:
+        out_ds[out_row, time_pos:time_pos + n] = piece
+    else:
+        out_ds[time_pos:time_pos + n, out_row] = piece
+
+
+def _refuse_huge_chunk(label, nbytes):
+    if nbytes > HARD_READ_BYTES:
+        raise MemoryError(
+            f"{label}: one HDF5 chunk is {format_bytes(nbytes)}; "
+            "refusing to decompress it"
+        )
+
+
+def visit_channel(dataset, time_axis, channel, consumer):
+    """Call consumer(time_pos, samples) for one channel.
+
+    A chunk is read at most once. Slicing 200,000 samples off a MATLAB
+    v7.3 channel decompresses that channel's whole chunk, then the next
+    slice decompresses it again.
+    """
+    channel = int(channel)
+    n_time = int(dataset.shape[time_axis])
+    if n_time == 0:
+        return
+    if not dataset.chunks:
+        item = max(int(dataset.dtype.itemsize), 1)
+        span = max(1, min(n_time, MAX_READ_BYTES // item))
         pos = 0
-        while pos < n:
-            take = min(BLOCK, n - pos)
+        while pos < n_time:
+            take = min(span, n_time - pos)
             if time_axis == 1:
-                block = np.asarray(data[:, pos:pos + take])
-                out_ds[:, written:written + take] = block[index, :]
+                piece = dataset[channel, pos:pos + take]
             else:
-                block = np.asarray(data[pos:pos + take, :])
-                out_ds[written:written + take, :] = block[:, index]
+                piece = dataset[pos:pos + take, channel]
+            consumer(pos, np.asarray(piece).reshape(-1))
             pos += take
-            written += take
-    return written
+        return
+    channel_axis = 1 - time_axis
+    n_chan = int(dataset.shape[channel_axis])
+    for selection in dataset.iter_chunks():
+        c0, c1 = _axis_range(selection, channel_axis, n_chan)
+        if channel < c0 or channel >= c1:
+            continue
+        _refuse_huge_chunk("channel", _selection_nbytes(dataset, selection))
+        t0, _t1 = _axis_range(selection, time_axis, n_time)
+        block = np.asarray(dataset[selection])
+        consumer(t0, _piece(block, time_axis, channel - c0))
+
+
+def copy_dataset(dataset, time_axis, channel_index, out_ds, start, label=""):
+    """Copy the selected channels, reading each HDF5 chunk once."""
+    index = [int(i) for i in np.asarray(channel_index).tolist()]
+    out_of = {src: row for row, src in enumerate(index)}
+    n_time = int(dataset.shape[time_axis])
+    copied = 0
+    next_report = PROGRESS_BYTES
+
+    def take(src, pos, piece):
+        nonlocal copied, next_report
+        _write_piece(out_ds, time_axis, out_of[src], start + pos, piece)
+        copied += int(piece.size) * int(np.dtype(piece.dtype).itemsize)
+        if copied >= next_report:
+            print(f"    [COPY] {label} {format_bytes(copied)}", flush=True)
+            next_report += PROGRESS_BYTES
+
+    print(
+        f"  [COPY] {label}: {len(index)} channels x {n_time} samples "
+        f"{dataset.dtype} chunks={dataset.chunks}",
+        flush=True,
+    )
+    if dataset.chunks:
+        channel_axis = 1 - time_axis
+        n_chan = int(dataset.shape[channel_axis])
+        for selection in dataset.iter_chunks():
+            c0, c1 = _axis_range(selection, channel_axis, n_chan)
+            kept = [c for c in range(c0, c1) if c in out_of]
+            if not kept:
+                continue
+            _refuse_huge_chunk(label, _selection_nbytes(dataset, selection))
+            t0, _t1 = _axis_range(selection, time_axis, n_time)
+            block = np.asarray(dataset[selection])
+            for src in kept:
+                take(src, t0, _piece(block, time_axis, src - c0))
+    else:
+        for src in index:
+            visit_channel(
+                dataset,
+                time_axis,
+                src,
+                lambda pos, piece, src=src: take(src, pos, piece),
+            )
+    return start + n_time
+
+
+def copy_blocks(src_path, key, time_axis, channel_index, out_ds, start):
+    # A small raw-data cache. The default cache will hold every channel
+    # chunk that a short time slice touches, which is the whole file.
+    with h5py.File(src_path, "r", rdcc_nbytes=1 << 20, rdcc_nslots=521) as src:
+        return copy_dataset(
+            src[key],
+            time_axis,
+            channel_index,
+            out_ds,
+            start,
+            label=f"{Path(src_path).name} {key}",
+        )
 
 
 def recording_name(info):
@@ -538,6 +711,28 @@ def write_merged(files_info, out_path, indices_per_file, numbers, regions, names
         with h5py.File(files_info[0]["path"], "r") as src:
             amp_dtype = src["amplifier_data"].dtype
             dig_dtype = src["board_dig_in_data"].dtype if first["n_dig"] is not None else None
+        amp_item = int(np.dtype(amp_dtype).itemsize)
+        amp_bytes = n_keep * n_time * amp_item
+        source_amp = sum(info["n_amp"] * info["n_amp_time"] for info in files_info) * amp_item
+        disk_bytes = sum(Path(info["path"]).stat().st_size for info in files_info)
+        compressed = any(
+            array_is_compressed(info["path"], "amplifier_data") for info in files_info
+        )
+        assert_output_fits(
+            "amplifier_data", amp_bytes, source_amp, 0 if compressed else disk_bytes
+        )
+        if first["n_dig"] is not None:
+            dig_item = int(np.dtype(dig_dtype).itemsize)
+            dig_bytes = first["n_dig"] * n_time * dig_item
+            source_dig = sum(
+                info["n_dig"] * info["n_dig_time"] for info in files_info
+            ) * dig_item
+            assert_output_fits("board_dig_in_data", dig_bytes, source_dig, 0)
+        print(
+            f"  [SIZE] amplifier {n_keep} x {n_time} {amp_dtype} = "
+            f"{format_bytes(amp_bytes)} (raw files {format_bytes(disk_bytes)})",
+            flush=True,
+        )
         with h5py.File(tmp, "w") as out:
             amp = out.create_dataset("amplifier_data", shape=amp_shape, dtype=amp_dtype)
             written = 0
@@ -920,6 +1115,11 @@ def merge_v2(root=ROOT):
 
 
 def merge_early(root=ROOT):
+    print(
+        "Merging sub-004, sub-005, and sub-006. "
+        "Each [SIZE] line is the array that will be written.",
+        flush=True,
+    )
     ok = True
     for subject, session, paths in EARLY_SESSIONS:
         out_path = session_output_path(subject, session, root)

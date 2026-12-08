@@ -397,6 +397,176 @@ def test_early_jobs_are_eight_channels_inside_one_session(tmp_path):
         combinato_step1.parse_job(["combinato_step1.py", "1", "96", "later"])
 
 
+class _Counting:
+    """Count __getitem__ calls. HDF5 still decompresses a whole chunk when
+    the slice is only part of that chunk, so the slice itself has to cover
+    the chunk."""
+
+    def __init__(self, dataset):
+        self.dataset = dataset
+        self.keys = []
+
+    def __getitem__(self, key):
+        self.keys.append(key)
+        return self.dataset[key]
+
+    def iter_chunks(self):
+        return self.dataset.iter_chunks()
+
+    @property
+    def chunks(self):
+        return self.dataset.chunks
+
+    @property
+    def shape(self):
+        return self.dataset.shape
+
+    @property
+    def dtype(self):
+        return self.dataset.dtype
+
+
+def _covered(key, axis, length):
+    sel = key[axis]
+    if isinstance(sel, slice):
+        start, stop, _step = sel.indices(length)
+        return stop - start
+    return 1
+
+
+def test_channel_chunks_are_read_once_and_skipped_when_dropped(tmp_path):
+    # Longer than the old 200_000-sample slice, one compressed chunk per
+    # channel. The old copy touched every channel on every slice.
+    n_ch, n_time = 4, 400_000
+    old_slice = 200_000
+    amp = np.arange(n_ch * n_time, dtype=np.int16).reshape(n_ch, n_time)
+    path = tmp_path / "chunked.mat"
+    with h5py.File(path, "w") as h5:
+        h5.create_dataset(
+            "amplifier_data",
+            data=amp,
+            chunks=(1, n_time),
+            compression="gzip",
+            compression_opts=1,
+        )
+    out_path = tmp_path / "out.h5"
+    with h5py.File(path, "r") as src, h5py.File(out_path, "w") as out:
+        dataset = src["amplifier_data"]
+        assert dataset.chunks[1] > old_slice
+        wrapped = _Counting(dataset)
+        dest = out.create_dataset("amplifier_data", shape=(2, n_time), dtype=amp.dtype)
+        merge.copy_dataset(wrapped, 1, [0, 2], dest, 0, label="chunked")
+        # Channels 1 and 3 are not selected, so their chunks are not read.
+        # Each selected chunk is requested whole, not as 200_000-sample slices.
+        assert [key[0].start for key in wrapped.keys] == [0, 2]
+        assert all(_covered(key, 1, n_time) == n_time for key in wrapped.keys)
+        got = np.asarray(out["amplifier_data"][:])
+    with h5py.File(path, "r") as src, h5py.File(tmp_path / "all.h5", "w") as out:
+        wrapped = _Counting(src["amplifier_data"])
+        dest = out.create_dataset("amplifier_data", shape=amp.shape, dtype=amp.dtype)
+        merge.copy_dataset(wrapped, 1, list(range(n_ch)), dest, 0, label="all")
+        # The old loop issued one read per 200_000-sample slice (2 reads
+        # here), and every one of those reads touched every channel chunk.
+        assert len(wrapped.keys) == n_ch
+        assert len(wrapped.keys) > int(np.ceil(n_time / old_slice))
+        assert all(_covered(key, 1, n_time) == n_time for key in wrapped.keys)
+    assert got.shape == (2, n_time)
+    assert np.array_equal(got[0], amp[0])
+    assert np.array_equal(got[1], amp[2])
+
+
+def test_chunked_sessions_keep_their_real_size(tmp_path, capsys):
+    names = [f"A-{i:03d}" for i in range(4)]
+    n1, n2 = 300, 500
+    first = tmp_path / "raw" / "Temp_a.mat"
+    second = tmp_path / "raw" / "Temp_b.mat"
+    amp1, dig1 = chunk(4, n1, 1)
+    amp2, dig2 = chunk(4, n2, 2)
+    for path, amp, dig in ((first, amp1, dig1), (second, amp2, dig2)):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with h5py.File(path, "w") as h5:
+            h5.create_dataset(
+                "amplifier_data", data=amp, chunks=(1, amp.shape[1]), compression="gzip"
+            )
+            h5.create_dataset(
+                "board_dig_in_data", data=dig, chunks=(1, dig.shape[1]), compression="gzip"
+            )
+            write_name_refs(h5, "amplifier_channels", names)
+    out = session_output_path("sub-004", "ses-01", tmp_path / "out")
+    assert merge_listed("sub-004", "ses-01", [first, second], out)
+    text = capsys.readouterr().out
+    amp_bytes = 4 * (n1 + n2) * 2
+    assert (
+        f"[SIZE] amplifier 4 x {n1 + n2} int16 = {merge.format_bytes(amp_bytes)}"
+    ) in text
+    amp, numbers, _regions, sources, dig = read_merged(out)
+    assert numbers == [0, 1, 2, 3]
+    assert sources == ["Temp_a.mat", "Temp_b.mat"]
+    assert amp.shape == (4, n1 + n2)
+    assert np.all(amp[1, :n1] == 1001)
+    assert np.all(amp[1, n1:] == 2001)
+    assert np.all(dig[0, :n1] == 1) and np.all(dig[0, n1:] == 2)
+    # The merged file is the array plus a small HDF5 header, not a
+    # stretched copy of an hour-long recording.
+    assert out.stat().st_size < amp_bytes + dig.nbytes + 1024 * 1024
+
+
+def test_time_major_chunks_copy_one_channel(tmp_path):
+    n_ch, n_time = 3, 1000
+    amp = np.arange(n_time * n_ch, dtype=np.int16).reshape(n_time, n_ch)
+    path = tmp_path / "time_major.mat"
+    with h5py.File(path, "w") as h5:
+        h5.create_dataset("amplifier_data", data=amp, chunks=(n_time, 1))
+    out_path = tmp_path / "out.h5"
+    with h5py.File(path, "r") as src, h5py.File(out_path, "w") as out:
+        wrapped = _Counting(src["amplifier_data"])
+        dest = out.create_dataset(
+            "amplifier_data", shape=(n_time, 2), dtype=amp.dtype
+        )
+        merge.copy_dataset(wrapped, 0, [2, 0], dest, 0, label="time")
+        assert len(wrapped.keys) == 2
+        got = np.asarray(out["amplifier_data"][:])
+    assert np.array_equal(got[:, 0], amp[:, 2])
+    assert np.array_equal(got[:, 1], amp[:, 0])
+
+
+def test_refuses_an_array_larger_than_the_raw_files():
+    merge.assert_output_fits("amplifier_data", 1000, 1000, 800)
+    with pytest.raises(RuntimeError, match="source arrays"):
+        merge.assert_output_fits("amplifier_data", 2000, 1000, 800)
+    gib = 1024 ** 3
+    with pytest.raises(RuntimeError, match="raw files"):
+        merge.assert_output_fits("amplifier_data", 10 * gib, 10 * gib, gib)
+
+
+def test_write_continuous_reads_a_channel_chunk_once(tmp_path):
+    n_time = 5000
+    amp = np.zeros((2, n_time), dtype=np.int16)
+    amp[0, :] = 1000
+    amp[1, :] = -2000
+    path = tmp_path / "merged.mat"
+    with h5py.File(path, "w") as h5:
+        h5.create_dataset(
+            "amplifier_data", data=amp, chunks=(1, n_time), compression="gzip"
+        )
+    with h5py.File(path, "r") as h5:
+        wrapped = _Counting(h5["amplifier_data"])
+        pieces = []
+        merge.visit_channel(wrapped, 1, 1, lambda pos, piece: pieces.append((pos, piece.copy())))
+        assert len(wrapped.keys) == 1
+        assert _covered(wrapped.keys[0], 1, n_time) == n_time
+        assert pieces[0][0] == 0
+        assert np.all(pieces[0][1] == -2000)
+    out = tmp_path / "continuous.h5"
+    combinato_step1.write_continuous(path, 0, 1, out)
+    with h5py.File(out, "r") as h5:
+        data = np.asarray(h5["data"])
+        sr = float(np.asarray(h5["sr"]).ravel()[0])
+    assert sr == 30000.0
+    assert data.shape == (n_time,)
+    assert np.allclose(data, np.float32(1000) * combinato_step1.SCALE_TO_UV)
+
+
 def test_sbatch_arrays_stay_separate():
     folder = Path(__file__).resolve().parent
     early = (folder / "combinato_step1_sub004_006.sbatch").read_text()
