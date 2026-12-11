@@ -68,6 +68,13 @@ def test_session_paths_are_the_confirmed_recordings():
         merge.DATA_ROOT / "sub-006" / "sub-006.mat"
     )
     assert merge.DATA_ROOT.name == "audio_emotion_rating_pcm_1"
+    assert merge.FOLDER_SESSIONS == [
+        ("sub-013", Path("/share/workspace3/ieeg/micro/gzw/1124/Temp_261124_141831")),
+    ]
+    assert merge.subject_output("sub-013") == merge.DATA_ROOT / "sub-013" / "sub-013.mat"
+    assert combinato_step1.SUBJECTS == ["sub-005", "sub-006", "sub-011", "sub-013"]
+    assert combinato_step1.N_JOBS == 64
+    assert combinato_step1.EXPECTED_CHANNELS == 512
 
 
 def test_vanished_channel_is_removed_from_the_whole_session(tmp_path, capsys):
@@ -159,6 +166,39 @@ def test_reordered_names_are_not_treated_as_vanished(tmp_path):
     out = tmp_path / "sub-006.mat"
     assert not merge.merge_paths("sub-006", [first, second], out, tmp_path / "fig.png")
     assert not out.exists()
+
+
+def test_folder_merge_orders_every_mat_and_drops_a_vanished_channel(tmp_path, capsys):
+    folder = tmp_path / "Temp_261124_141831"
+    nested = folder / "more"
+    names = [f"A-{i:03d}" for i in range(1, 5)]
+    short = [name for name in names if name != "A-002"]
+
+    def write_labeled(path, channel_names, marker):
+        amp = np.zeros((len(channel_names), 3), dtype=np.int16)
+        for row, name in enumerate(channel_names):
+            amp[row, :] = int(name.split("-")[1]) * 10 + marker
+        write_hdf5(path, amp, channel_names, np.full((1, 3), marker, dtype=np.uint16))
+
+    write_labeled(folder / "Temp_261124_143831.mat", short, 2)
+    write_labeled(nested / "Temp_261124_142831.mat", names, 1)
+    (folder / "notes.txt").write_text("skip", encoding="utf-8")
+    (folder / "Temp_261124_141831.mat.partial").write_bytes(b"skip")
+    found = merge.mats_in_folder(folder)
+    assert [path.name for path in found] == [
+        "Temp_261124_142831.mat",
+        "Temp_261124_143831.mat",
+    ]
+    out = tmp_path / "sub-013.mat"
+    assert merge.merge_paths("sub-013", found, out, tmp_path / "fig.png")
+    text = capsys.readouterr().out
+    assert "[MISSING] sub-013: recording Temp_261124_143831.mat is missing channel A-002" in text
+    assert "[DROP] sub-013: removed A-002 from every chunk in this session" in text
+    _amp, numbers, regions, sources, _dig = read_merged(out)
+    assert numbers == [1, 3, 4]
+    assert regions == ["", "", ""]
+    assert sources == ["Temp_261124_142831.mat", "Temp_261124_143831.mat"]
+    assert merge.mats_in_folder(tmp_path / "missing") is None
 
 
 def test_sorter_uses_the_channels_left_in_the_merged_file(tmp_path):

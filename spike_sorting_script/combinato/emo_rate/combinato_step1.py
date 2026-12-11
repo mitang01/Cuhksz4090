@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
 """Extract and sort each amplifier channel with Combinato's own commands.
 
-Reads the merged files written by merge_subject_mats.py, next to sub-008:
+Reads the merged files next to sub-008:
 
   /share/workspace3/ieeg/micro/audio_emotion_rating_pcm_1/sub-005/sub-005.mat
   /share/workspace3/ieeg/micro/audio_emotion_rating_pcm_1/sub-006/sub-006.mat
+  /share/workspace3/ieeg/micro/audio_emotion_rating_pcm_1/sub-011/sub-011.mat
+  /share/workspace3/ieeg/micro/audio_emotion_rating_pcm_1/sub-013/sub-013.mat
+
+sub-005, sub-006, and sub-013 are written by merge_subject_mats.py.
+sub-011 is already at that path.
 
 For every channel stored in those files it runs:
 
@@ -22,13 +27,13 @@ is the label Combinato stores. Channel folders use the microwire number
 stored in the merged file. A channel removed during the merge, such as
 A-008, has no folder.
 
-Each subject can have 128 amplifier channels. The two subjects are 256
-channels, split into 32 jobs of 8. A vanished channel makes the total
-smaller. The same 32 jobs still cover every remaining channel, and each
-job is allowed 8 hours:
+Each subject can have 128 amplifier channels. The four subjects are 512
+channels, split into 64 jobs of 8. A vanished channel, or a subject with
+fewer channels, makes the total smaller. The same 64 jobs still cover
+every remaining channel, and each job is allowed 8 hours:
 
-  python combinato_step1.py 1 32
-  python combinato_step1.py 2 32
+  python combinato_step1.py 1 64
+  python combinato_step1.py 2 64
 
 JOB is 1-based. Each job writes its own channel folders, so different
 jobs can run at the same time. Results stay under combinato_result/emo_rate.
@@ -46,14 +51,14 @@ import numpy as np
 
 DATA_ROOT = Path("/share/workspace3/ieeg/micro/audio_emotion_rating_pcm_1")
 RESULT_ROOT = Path("/share/home/mitan/combinato_result/emo_rate")
-SUBJECTS = ["sub-005", "sub-006"]
+SUBJECTS = ["sub-005", "sub-006", "sub-011", "sub-013"]
 SR = 30000.0
 # Intan ADC counts to microvolts. The merged files are still raw integers.
 SCALE_TO_UV = np.float32(0.195)
 BLOCK = 200000
-# Up to 128 amplifier channels in each of 2 subjects. 8 channels in each of 32 jobs.
-EXPECTED_CHANNELS = 256
-N_JOBS = 32
+# Up to 128 amplifier channels in each of 4 subjects. 8 channels in each of 64 jobs.
+EXPECTED_CHANNELS = 512
+N_JOBS = 64
 COMMANDS = (
     "css-extract",
     "css-mask-artifacts",
