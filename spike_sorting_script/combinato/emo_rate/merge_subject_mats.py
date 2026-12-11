@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
 """Merge emotion-rating Intan chunks and report their triggers.
 
-The default run writes the confirmed sub-005 and sub-006 sessions next
-to sub-008:
+The default run writes the confirmed sessions next to sub-008:
 
   /share/workspace3/ieeg/micro/audio_emotion_rating_pcm_1/sub-005/sub-005.mat
   /share/workspace3/ieeg/micro/audio_emotion_rating_pcm_1/sub-006/sub-006.mat
+  /share/workspace3/ieeg/micro/audio_emotion_rating_pcm_1/sub-013/sub-013.mat
 
 sub-005 is Temp_260121_100822.mat then Temp_260121_101822.mat.
 sub-006 is Temp_260123_113330.mat then Temp_260123_114331.mat.
+sub-013 is every .mat file in
+
+  /share/workspace3/ieeg/micro/gzw/1124/Temp_261124_141831
+
+including a file in an immediate subfolder. Chunks are concatenated in
+Temp-timestamp order. sub-011 is already merged and is not written here.
 
 amplifier_data keeps every amplifier channel present in every chunk.
 When a name such as A-008 is in one chunk and absent from the other,
@@ -22,8 +28,10 @@ brain_region labels the same microwire banks as word_boun. Other rows
 stay in the file with a blank region. board_dig_in_data is copied in
 full. The merged file is HDF5.
 
-Running `python merge_subject_mats.py sub-012` still merges the earlier
-sub-012 session to /share/workspace3/ieeg/micro/sub-012.mat. That file
+With no arguments every session above is merged. Pass subject names to
+merge only those, for example `python merge_subject_mats.py sub-013`.
+`python merge_subject_mats.py sub-012` still merges the earlier sub-012
+session to /share/workspace3/ieeg/micro/sub-012.mat. That file
 keeps only the sub-012 microwire map: 1-16 ATL, 17-32 HG, 33-48
 Amygdala, 49-64 VmPFC.
 
@@ -64,7 +72,13 @@ SUBJECT_REGIONS = {
         (97, 112, "Amygdala"),
         (113, 128, "VmPFC"),
     ],
+    # No bank map has been supplied. Every kept row gets a blank region.
+    "sub-013": [],
 }
+# Mats are discovered when the script runs, then ordered by Temp timestamp.
+FOLDER_SESSIONS = [
+    ("sub-013", Path("/share/workspace3/ieeg/micro/gzw/1124/Temp_261124_141831")),
+]
 SESSIONS = [
     (
         "sub-005",
@@ -703,6 +717,39 @@ def unlisted_temp(directory, names):
     return extras
 
 
+def mats_in_folder(directory):
+    """Return .mat chunks in timestamp order, or None when the folder is absent.
+
+    A chunk directly in the folder is included. So is a .mat one folder
+    down, which is where a continuation file sometimes sits.
+    """
+    directory = Path(directory)
+    if not directory.is_dir():
+        return None
+    found = []
+    seen = set()
+
+    def take(path):
+        if not path.is_file():
+            return
+        name = path.name.strip()
+        if not name.endswith(".mat") or name.endswith(".mat.partial"):
+            return
+        key = path.resolve()
+        if key in seen:
+            return
+        seen.add(key)
+        found.append(path)
+
+    for path in directory.iterdir():
+        if path.is_dir():
+            for child in path.iterdir():
+                take(child)
+            continue
+        take(path)
+    return order_paths(found)
+
+
 def order_paths(paths):
     stamped = []
     loose = []
@@ -1211,15 +1258,41 @@ def merge_paths(subject, paths, out_path, fig_path):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv == ["sub-012"]:
-        if not merge_session(RAW_DIR, RAW_NAMES, OUT, FIG, SUBJECT):
-            raise SystemExit(1)
-        return 0
-    if argv:
-        raise SystemExit("usage: python merge_subject_mats.py [sub-012]")
+    known = [subject for subject, _paths in SESSIONS] + [subject for subject, _folder in FOLDER_SESSIONS]
+    if not argv:
+        chosen = set(known)
+    else:
+        unknown = [name for name in argv if name not in set(known) | {"sub-012"}]
+        if unknown:
+            listed = " ".join(known + ["sub-012"])
+            raise SystemExit(f"usage: python merge_subject_mats.py [{listed}]")
+        chosen = set(argv)
     ok = True
+    if "sub-012" in chosen:
+        if not merge_session(RAW_DIR, RAW_NAMES, OUT, FIG, SUBJECT):
+            ok = False
     for subject, paths in SESSIONS:
+        if subject not in chosen:
+            continue
         if not merge_paths(subject, paths, subject_output(subject), subject_figure(subject)):
+            ok = False
+    for subject, folder in FOLDER_SESSIONS:
+        if subject not in chosen:
+            continue
+        print(f"session folder: {folder}")
+        found = mats_in_folder(folder)
+        if found is None:
+            print("  folder not found")
+            not_written(subject, subject_output(subject), "the session folder is missing.")
+            ok = False
+            continue
+        if not found:
+            print("  no .mat files in that folder")
+            not_written(subject, subject_output(subject), "the session folder has no chunks.")
+            ok = False
+            continue
+        print("  chunks: " + ", ".join(path.name for path in found))
+        if not merge_paths(subject, found, subject_output(subject), subject_figure(subject)):
             ok = False
     if not ok:
         raise SystemExit(1)
