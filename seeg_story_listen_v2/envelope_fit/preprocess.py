@@ -6,7 +6,7 @@ import h5py
 import numpy as np
 import pandas as pd
 from scipy import signal, ndimage
-from design import HOME, ROOT, OUT, CACHE, SUBJECTS, HZ, events
+from design import HOME, ROOT, OUT, CACHE, SUBJECTS, HZ, events, analysis_mask
 
 LINE = 50
 PAD = 2
@@ -55,6 +55,12 @@ def blocks(h,table):
         yield s,fs,start,end,r
 
 
+def wav_bounds(on,fs,r):
+    """DC05 anchors content onset. Keep native features on the full WAV clock."""
+    start = on/fs-r.leading_silence_s
+    return start,start+r.wav_duration_s
+
+
 def audit(table):
     log,listing,matched,pairs = [],[],[],[]
     maps,excluded = anatomy.overrides()
@@ -75,14 +81,21 @@ def audit(table):
             pairs.append(anatomy.pairs(c))
             last = {}
             for seg,fs,on,off,r in blocks(h,table):
-                wav = on/fs-r.silence
-                stop = wav+r.duration_s
+                wav,stop = wav_bounds(on,fs,r)
+                content_end = stop-r.trailing_silence_s
+                # The last pulse can end early. It is only a gross timing check.
                 ok = (wav>=max(0,last.get(seg.name,0)-.001) and stop<=len(seg['words'])/fs+.001
                       and -.5<=stop-off/fs<=5)
                 last[seg.name] = stop
                 log.append(dict(subject=sub,h5=h.filename,anatomy=str(folder),segment=seg.name,order=r.order,audio=r.audio,
-                    fs=fs,on=on,off=off,voice_s=on/fs,silence_s=r.silence,wav_s=wav,
-                    wav_duration_s=r.duration_s,wav_end_minus_last_fall_s=stop-off/fs,ok=ok))
+                    condition=r.condition,include_in_fit=r.material_role=='natural_story',
+                    fs=fs,on=on,off=off,voice_s=on/fs if r.audio!='story18' else np.nan,
+                    silence_s=r.leading_silence_s,leading_silence_s=r.leading_silence_s,
+                    trailing_silence_s=r.trailing_silence_s,wav_s=wav,wav_end_s=stop,
+                    wav_duration_s=r.wav_duration_s,content_start_s=on/fs,expected_content_end_s=content_end,
+                    content_duration_s=r.content_duration_s,last_fall_s=off/fs,
+                    last_fall_minus_expected_end_s=off/fs-content_end,
+                    wav_end_minus_last_fall_s=stop-off/fs,ok=ok))
     contacts = pd.concat(matched,ignore_index=True)
     pairs = pd.concat(pairs,ignore_index=True)
     log = pd.DataFrame(log)
@@ -95,6 +108,9 @@ def audit(table):
     keep['pair'] = keep.groupby('subject').cumcount()
     keep.to_csv(OUT/'pairs_used.csv',index=False)
     report = pd.DataFrame(index=pd.Index(SUBJECTS,name='subject'))
+    report['blocks'] = log.groupby('subject').size()
+    report['natural_clips'] = log.groupby('subject').include_in_fit.sum()
+    report['controls'] = report.blocks-report.natural_clips
     report['contacts'] = contacts.groupby('subject').size()
     report['unresolved'] = contacts[contacts.code<0].groupby('subject').size()
     report['eligible_pairs'] = keep.groupby('subject').size()
@@ -159,9 +175,7 @@ def run(table,pairs):
             for seg,fs,on,off,r in blocks(h,table):
                 if r.material_role!='natural_story':
                     continue
-                # First DC05 rise = first voice. Native acoustic ticks start at WAV onset.
-                wav = on/fs-r.silence
-                stop = wav+r.duration_s
+                wav,stop = wav_bounds(on,fs,r)
                 ch = anatomy.channels(seg)
                 lookup = dict(zip(ch.code[ch.eligible_input],ch.column[ch.eligible_input]))
                 cols = np.array([[lookup[a],lookup[b]] for a,b in zip(tab.code1,tab.code2)])
@@ -172,10 +186,12 @@ def run(table,pairs):
                 if idx[0]<0 or idx[-1]>=len(words):
                     raise ValueError(f'{sub} {r.audio}: incomplete neural coverage')
                 z = np.column_stack([hfa(words[:,c],fs,idx) for c in np.array_split(cols,(len(cols)+7)//8)])
-                z[:,np.isfinite(z).mean(0)<.8] = np.nan
+                # Compute the usable fraction only over the frames that enter fitting.
+                fraction = np.isfinite(z[analysis_mask(r)]).mean(0)
+                z[:,fraction<.8] = np.nan
                 np.savez(CACHE/f'{sub}_{r.audio}.npz',y=z.astype('f4'),pairs=np.asarray(keys))
                 log.extend([sub,r.audio,wav,on/fs,*key,v]
-                           for key,v in zip(keys,np.isfinite(z).mean(0)))
+                           for key,v in zip(keys,fraction))
                 print(sub,r.audio,'usable pairs',np.sum(np.isfinite(z).any(0)),flush=True)
     pd.DataFrame(log,columns=['subject','audio','wav_s','voice_s','first','second',
                   'fraction_valid']).to_csv(OUT/'preprocess_qc.csv',index=False)
