@@ -2,6 +2,10 @@
 # Shared body for the numbered Slurm jobs. Submit the numbered files only.
 set -euo pipefail
 cd /share/home/mitan/Cuhksz4090/seeg_story_listen_v2/envelope_fit
+
+source "$(conda info --base)/etc/profile.d/conda.sh"
+conda activate data-proc
+
 env_path=/share/home/mitan/.conda/envs/data-proc
 export PATH="$env_path/bin:$PATH"
 export OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1

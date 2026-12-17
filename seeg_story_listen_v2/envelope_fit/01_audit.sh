@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=env_audit
-#SBATCH --partition=gpu3node
-#SBATCH --nodes=1
+#SBATCH --partition=gpu2node
+#SBATCH --nodelist=gpu01
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=8G
