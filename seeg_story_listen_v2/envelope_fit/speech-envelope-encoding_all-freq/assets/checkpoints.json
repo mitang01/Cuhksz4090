@@ -1,0 +1,22 @@
+{
+  "HuBERT": {
+    "normalized": true,
+    "torch": "2.11.0+cu128",
+    "transformers": "5.16.1",
+    "sha256": {
+      "config.json": "f6bd1bdef239518d022edcef31243acf344a2afa33d5428e16f221cac09cbcd0",
+      "preprocessor_config.json": "dcd684124d06722947939d41ea6ae58dbf10968c60a11a29f23ddc602c64a29b",
+      "pytorch_model.bin": "2fefccd26c2794a583b80f6f7210c721873cb7ebae2c1cde3baf9b27855e24d8"
+    }
+  },
+  "wav2vec2": {
+    "normalized": false,
+    "torch": "2.11.0+cu128",
+    "transformers": "5.16.1",
+    "sha256": {
+      "config.json": "dc2cd2f989104b9510ce9e43a343a6f1fe55aa60baa1fcfca0c5908e6590b8b6",
+      "preprocessor_config.json": "c1707926644954affc391ab09ccfaf470ccd80af218d11350991090711441c09",
+      "pytorch_model.bin": "be2da40c9e7ae26bfc904a3ed79ebb9e8f060bec6dba85d6a6ae86114bc38901"
+    }
+  }
+}
