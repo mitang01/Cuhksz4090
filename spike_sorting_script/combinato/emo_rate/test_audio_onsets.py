@@ -47,14 +47,14 @@ def read_onset_csv(path):
     return out
 
 
-def test_default_subjects_include_the_merged_sessions():
+def test_default_subjects_skip_sub008():
     assert audio_onsets.SUBJECTS == [
         "sub-005",
         "sub-006",
-        "sub-008",
         "sub-011",
         "sub-013",
     ]
+    assert "sub-008" not in audio_onsets.SUBJECTS
     assert plot_candidate_sessions.onsets is audio_onsets
 
 
@@ -66,14 +66,15 @@ def test_each_subject_writes_its_own_onset_files(tmp_path, monkeypatch):
     plans = {
         "sub-005": [(1200, 1), (2400, 3), (3600, 192)],
         "sub-006": [(1500, 2), (2700, 4)],
-        "sub-008": [(1800, 5)],
         "sub-011": [(2100, 7), (3300, 25)],
         "sub-013": [(900, 8), (3000, 9), (4500, 10)],
     }
     for subject, pulses in plans.items():
         write_triggers(data_root / subject / f"{subject}.mat", pulses)
+    write_triggers(data_root / "sub-008" / "sub-008.mat", [(1800, 5)])
 
     assert audio_onsets.main([]) == 0
+    assert not (result_root / "sub-008").exists()
 
     for subject, pulses in plans.items():
         out = result_root / subject

@@ -5,9 +5,10 @@ Reads each merged digital input:
 
   /share/workspace3/ieeg/micro/audio_emotion_rating_pcm_1/sub-005/sub-005.mat
   /share/workspace3/ieeg/micro/audio_emotion_rating_pcm_1/sub-006/sub-006.mat
-  /share/workspace3/ieeg/micro/audio_emotion_rating_pcm_1/sub-008/sub-008.mat
   /share/workspace3/ieeg/micro/audio_emotion_rating_pcm_1/sub-011/sub-011.mat
   /share/workspace3/ieeg/micro/audio_emotion_rating_pcm_1/sub-013/sub-013.mat
+
+sub-008 is skipped on the default run.
 
 Writes next to the Combinato results, using the same names for every subject:
 
@@ -30,8 +31,8 @@ Run from the emo_rate directory on the cluster:
   python audio_onsets.py sub-005
   python audio_onsets.py /path/to/sub-005.mat /path/to/output_dir
 
-With no arguments, every subject above is read. A missing file is reported
-and the other subjects still run.
+With no arguments, every subject above is read and sub-008 is skipped.
+A missing file is reported and the other subjects still run.
 
 Exit 0 when every requested subject has at least one audio code. Exit 1
 when a file cannot be read or a subject has no code in 1..25. The trigger
@@ -44,8 +45,8 @@ from pathlib import Path
 import h5py
 import numpy as np
 
-SUBJECT = "sub-008"
-SUBJECTS = ["sub-005", "sub-006", "sub-008", "sub-011", "sub-013"]
+SUBJECT = "sub-005"
+SUBJECTS = ["sub-005", "sub-006", "sub-011", "sub-013"]
 DATA_ROOT = Path("/share/workspace3/ieeg/micro/audio_emotion_rating_pcm_1")
 RESULT_ROOT = Path("/share/home/mitan/combinato_result/emo_rate")
 SR_FALLBACK = 30000.0
