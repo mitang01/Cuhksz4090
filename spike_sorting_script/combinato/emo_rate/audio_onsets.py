@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
-"""Find the audio onsets in the merged sub-008 recording.
+"""Find the audio onsets in the merged emo_rate recordings.
 
-Reads the merged digital input:
+Reads each merged digital input:
 
+  /share/workspace3/ieeg/micro/audio_emotion_rating_pcm_1/sub-005/sub-005.mat
+  /share/workspace3/ieeg/micro/audio_emotion_rating_pcm_1/sub-006/sub-006.mat
   /share/workspace3/ieeg/micro/audio_emotion_rating_pcm_1/sub-008/sub-008.mat
+  /share/workspace3/ieeg/micro/audio_emotion_rating_pcm_1/sub-011/sub-011.mat
+  /share/workspace3/ieeg/micro/audio_emotion_rating_pcm_1/sub-013/sub-013.mat
 
-Writes next to the Combinato results:
+Writes next to the Combinato results, using the same names for every subject:
 
-  /share/home/mitan/combinato_result/emo_rate/sub-008/sub-008_triggers.png
-  /share/home/mitan/combinato_result/emo_rate/sub-008/sub-008_audio_onsets.csv
-  /share/home/mitan/combinato_result/emo_rate/sub-008/sub-008_audio_onsets.txt
-  /share/home/mitan/combinato_result/emo_rate/sub-008/sub-008_trigger_events.csv
+  /share/home/mitan/combinato_result/emo_rate/sub-005/sub-005_triggers.png
+  /share/home/mitan/combinato_result/emo_rate/sub-005/sub-005_audio_onsets.csv
+  /share/home/mitan/combinato_result/emo_rate/sub-005/sub-005_audio_onsets.txt
+  /share/home/mitan/combinato_result/emo_rate/sub-005/sub-005_trigger_events.csv
 
 Time zero is the first sample of that merged file.
 
@@ -22,12 +26,16 @@ is not an audio onset.
 
 Run from the emo_rate directory on the cluster:
 
-  python audio_onsets_sub008.py
-  python audio_onsets_sub008.py /path/to/sub-008.mat /path/to/output_dir
+  python audio_onsets.py
+  python audio_onsets.py sub-005
+  python audio_onsets.py /path/to/sub-005.mat /path/to/output_dir
 
-Exit 0 when at least one audio code is found. Exit 1 when the file cannot
-be read or no code in 1..25 appears. The trigger plot is written whenever
-the mat file can be read.
+With no arguments, every subject above is read. A missing file is reported
+and the other subjects still run.
+
+Exit 0 when every requested subject has at least one audio code. Exit 1
+when a file cannot be read or a subject has no code in 1..25. The trigger
+plot is written whenever the mat file can be read.
 """
 
 import sys
@@ -37,10 +45,9 @@ import h5py
 import numpy as np
 
 SUBJECT = "sub-008"
+SUBJECTS = ["sub-005", "sub-006", "sub-008", "sub-011", "sub-013"]
 DATA_ROOT = Path("/share/workspace3/ieeg/micro/audio_emotion_rating_pcm_1")
 RESULT_ROOT = Path("/share/home/mitan/combinato_result/emo_rate")
-MERGED = DATA_ROOT / SUBJECT / f"{SUBJECT}.mat"
-OUT_DIR = RESULT_ROOT / SUBJECT
 SR_FALLBACK = 30000.0
 BLOCK = 200000
 # Port bytes 1..25 are the audio onsets. Channel 1 is the least significant bit.
@@ -386,10 +393,11 @@ def line_summary(lines):
     return rows
 
 
-def header_lines(path, info):
+def header_lines(path, info, subject=None):
+    subject = SUBJECT if subject is None else subject
     duration = info["n_time"] / info["sr"]
     return [
-        f"subject: {SUBJECT}",
+        f"subject: {subject}",
         f"merged file: {path}",
         f"sample rate: {info['sr']:.6f} Hz",
         f"samples: {info['n_time']}",
@@ -499,8 +507,9 @@ def draw_audio_onsets(ax, audios, sr):
     ax.set_title("Audio onsets, one port code read down the channels", fontsize=10, loc="left")
 
 
-def render_plot(path, info, audios):
+def render_plot(path, info, audios, subject=None):
     """Every edge. Red ticks are the bits of an audio code."""
+    subject = SUBJECT if subject is None else subject
     import matplotlib
 
     matplotlib.use("Agg")
@@ -542,7 +551,7 @@ def render_plot(path, info, audios):
         Line2D([0], [0], color="0.62", lw=1.6, label="falling edge"),
     ]
     title = (
-        f"{SUBJECT}  board_dig_in triggers\n"
+        f"{subject}  board_dig_in triggers\n"
         f"{info['n_time'] / sr / 60.0:.2f} min from the start of the merged file"
     )
     if audios:
@@ -569,26 +578,28 @@ def render_plot(path, info, audios):
     plt.close(fig)
 
 
-def output_paths(out_dir):
+def output_paths(out_dir, subject=None):
+    subject = SUBJECT if subject is None else subject
     out_dir = Path(out_dir)
     return {
-        "png": out_dir / f"{SUBJECT}_triggers.png",
-        "csv": out_dir / f"{SUBJECT}_audio_onsets.csv",
-        "events": out_dir / f"{SUBJECT}_trigger_events.csv",
-        "txt": out_dir / f"{SUBJECT}_audio_onsets.txt",
-        "candidates": out_dir / f"{SUBJECT}_audio_onset_candidates.txt",
+        "png": out_dir / f"{subject}_triggers.png",
+        "csv": out_dir / f"{subject}_audio_onsets.csv",
+        "events": out_dir / f"{subject}_trigger_events.csv",
+        "txt": out_dir / f"{subject}_audio_onsets.txt",
+        "candidates": out_dir / f"{subject}_audio_onset_candidates.txt",
     }
 
 
-def emit(path, info, out_dir):
+def emit(path, info, out_dir, subject=None):
+    subject = SUBJECT if subject is None else subject
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    paths = output_paths(out_dir)
+    paths = output_paths(out_dir, subject)
     events = vertical_events(info["lines"], info["sr"])
     audios = [event for event in events if is_audio(event)]
     others = [event for event in events if not is_audio(event)]
-    render_plot(paths["png"], info, audios)
-    rows = header_lines(path, info)
+    render_plot(paths["png"], info, audios, subject)
+    rows = header_lines(path, info, subject)
     rows.extend(line_summary(info["lines"]))
     width = pulse_width_s(info["lines"], info["sr"])
     if width is not None:
@@ -633,19 +644,51 @@ def emit(path, info, out_dir):
     return 0 if audios else 1
 
 
+def merged_path(subject):
+    return DATA_ROOT / subject / f"{subject}.mat"
+
+
+def result_dir(subject):
+    return RESULT_ROOT / subject
+
+
+def process_one(subject, mat, out_dir):
+    mat = Path(mat)
+    print(f"\n{subject}")
+    print(f"merged file: {mat}")
+    try:
+        info = read_digital(mat)
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"[STOP] {subject}: {exc}")
+        return 1
+    return emit(mat, info, out_dir, subject)
+
+
+def process_subjects(subjects):
+    status = 0
+    for subject in subjects:
+        code = process_one(subject, merged_path(subject), result_dir(subject))
+        if code != 0:
+            status = 1
+    return status
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] in {"-h", "--help"}:
         print(__doc__.strip())
         return 0
-    mat = Path(argv[0]) if argv else MERGED
-    out_dir = Path(argv[1]) if len(argv) > 1 else OUT_DIR
-    try:
-        info = read_digital(mat)
-    except (OSError, ValueError, KeyError) as exc:
-        print(f"[STOP] {exc}")
-        return 1
-    return emit(mat, info, out_dir)
+    if not argv:
+        return process_subjects(SUBJECTS)
+    if len(argv) == 1 and argv[0].startswith("sub-") and Path(argv[0]).suffix == "":
+        if argv[0] not in SUBJECTS:
+            print(f"[STOP] unknown subject {argv[0]}")
+            return 1
+        return process_subjects([argv[0]])
+    mat = Path(argv[0])
+    subject = mat.stem if mat.stem.startswith("sub-") else SUBJECT
+    out_dir = Path(argv[1]) if len(argv) > 1 else result_dir(subject)
+    return process_one(subject, mat, out_dir)
 
 
 if __name__ == "__main__":
