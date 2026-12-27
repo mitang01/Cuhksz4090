@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Plot parallel-port triggers for unidentified emo_rate recordings.
 
-The figure is the same one written by audio_onsets_sub008.py: every
+The figure is the same one written by audio_onsets.py: every
 board_dig_in edge on the recording time axis, then the port codes 1..25.
 Channel 1 is bit 0. Channels that rise within 1 ms are one port byte.
 The experiment pulses the trial number (1..25) at each audio onset.
@@ -33,7 +33,7 @@ from pathlib import Path
 import h5py
 import numpy as np
 
-import audio_onsets_sub008 as onsets
+import audio_onsets as onsets
 
 RESULT_ROOT = Path("/share/home/mitan/combinato_result/emo_rate")
 OUT_ROOT = RESULT_ROOT / "candidate_sessions"
@@ -252,7 +252,7 @@ def append_note(out_dir, name, rows):
 def plot_recording(name, mat, out_dir):
     onsets.SUBJECT = name
     info = onsets.read_digital(mat)
-    onsets.emit(mat, info, out_dir)
+    onsets.emit(mat, info, out_dir, subject=name)
     return info
 
 
