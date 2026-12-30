@@ -1,4 +1,4 @@
-"""Synthetic checks for the sub-004, sub-005, and sub-006 combinato setup."""
+"""Synthetic checks for the word_boun combinato setup, including sub-013."""
 
 import sys
 from pathlib import Path
@@ -625,3 +625,176 @@ def test_sbatch_arrays_stay_separate():
     assert "#SBATCH --time=04:00:00" in merge_job
     assert 'python merge_subject_mats.py early "${SLURM_ARRAY_TASK_ID}" 12' in merge_job
     assert "sbatch merge_early_sub004_006.sbatch" in early
+    assert "sub013" not in early
+    assert "sub013" not in current
+    assert "sub013" not in merge_job
+
+
+def test_sub013_map_is_one_based_and_keeps_the_four_banks():
+    numbers, regions = wanted("sub-013")
+    assert numbers == list(range(1, 65))
+    assert regions[:16] == ["ATL"] * 16
+    assert regions[16:32] == ["HG"] * 16
+    assert regions[32:48] == ["VmPFC"] * 16
+    assert regions[48:] == ["Amygdala"] * 16
+    assert merge.SUB013_RAW == Path(
+        "/share/workspace3/ieeg/micro/gzw/1123/Temp_261123_160534"
+    )
+    assert merge.parse_args(["merge_subject_mats.py", "sub013"]) == ("sub013", None, None)
+    assert merge.parse_args(["merge_subject_mats.py", "sub-013"]) == ("sub013", None, None)
+    assert merge.parse_args(["merge_subject_mats.py"]) == ("all", None, None)
+    assert merge.parse_args(["merge_subject_mats.py", "early"]) == ("early", None, None)
+    with pytest.raises(SystemExit):
+        merge.parse_args(["merge_subject_mats.py", "sub013", "1", "8"])
+
+
+def test_sub013_mats_follow_the_temp_timestamp(tmp_path):
+    folder = tmp_path / "Temp_261123_160534"
+    later = folder / "Temp_261123_161534.mat"
+    earlier = folder / "nested" / "Temp_261123_160534.mat"
+    loose = folder / "extra.mat"
+    partial = folder / "Temp_261123_162534.mat.partial"
+    for path in (later, earlier, loose, partial):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"mat")
+    found = merge.mats_in_folder(folder)
+    assert [path.name for path in found] == [
+        "Temp_261123_160534.mat",
+        "Temp_261123_161534.mat",
+        "extra.mat",
+    ]
+    assert merge.mats_in_folder(tmp_path / "missing") is None
+
+
+def test_sub013_merge_writes_its_own_file_and_skips_a_rerun(tmp_path, capsys):
+    names = [f"A-{i:03d}" for i in range(1, 81)]
+    folder = tmp_path / "raw"
+    first = folder / "Temp_261123_161534.mat"
+    second = folder / "nested" / "Temp_261123_160534.mat"
+    amp1, dig1 = chunk(80, 5, 1)
+    amp2, dig2 = chunk(80, 7, 2)
+    write_hdf5(first, amp1, names, dig1)
+    write_hdf5(second, amp2, names, dig2)
+    root = tmp_path / "out"
+    assert merge.merge_sub013(root, folder)
+    out = root / "sub-013" / "sub-013.mat"
+    amp, numbers, regions, sources, dig = read_merged(out)
+    assert sources == ["Temp_261123_160534.mat", "Temp_261123_161534.mat"]
+    assert numbers == list(range(1, 81))
+    assert regions[0] == "ATL" and regions[16] == "HG"
+    assert regions[32] == "VmPFC" and regions[48] == "Amygdala"
+    assert regions[64] == ""
+    assert amp.shape == (80, 12)
+    assert np.all(amp[0, :7] == 2000)
+    assert np.all(amp[0, 7:] == 1000)
+    assert dig.shape == (2, 12)
+    assert not (root / "sub-004").exists()
+    text = capsys.readouterr().out
+    assert "\nsub-013\n" in text
+    assert "sub-013 None" not in text
+    mtime = out.stat().st_mtime_ns
+    assert merge.merge_sub013(root, folder)
+    skipped = capsys.readouterr().out
+    assert f"[SKIP] {out} is already the merged file" in skipped
+    assert out.stat().st_mtime_ns == mtime
+
+
+def test_sub013_one_file_is_converted_and_a_vanished_wire_is_dropped(tmp_path, capsys):
+    names = [f"A-{i:03d}" for i in range(1, 65)]
+    folder = tmp_path / "one"
+    src = folder / "Temp_261123_160534.mat"
+    write_hdf5(src, chunk(64, 4, 3)[0], names)
+    root = tmp_path / "out"
+    assert merge.merge_sub013(root, folder)
+    amp, numbers, regions, sources, _dig = read_merged(root / "sub-013" / "sub-013.mat")
+    assert sources == ["Temp_261123_160534.mat"]
+    assert numbers == list(range(1, 65))
+    assert regions[0] == "ATL" and regions[-1] == "Amygdala"
+    assert amp.shape == (64, 4)
+
+    full = names
+    short = [name for name in full if name != "A-008"]
+    pair = tmp_path / "pair"
+    first = pair / "Temp_261123_160534.mat"
+    second = pair / "Temp_261123_161534.mat"
+    write_hdf5(first, chunk(64, 4, 1)[0], full)
+    write_hdf5(second, chunk(63, 5, 2)[0], short)
+    assert merge.merge_sub013(tmp_path / "dropped", pair)
+    text = capsys.readouterr().out
+    assert "recording Temp_261123_161534.mat is missing channel A-008" in text
+    _amp, numbers, regions, _sources, _dig = read_merged(
+        tmp_path / "dropped" / "sub-013" / "sub-013.mat"
+    )
+    assert 8 not in numbers
+    assert len(numbers) == 63
+    assert regions[numbers.index(1)] == "ATL"
+
+
+def test_sub013_step1_sorts_eight_channels_per_job(tmp_path):
+    write_stub(tmp_path / "sub-013" / "sub-013.mat", "sub-013")
+    write_stub(tmp_path / "sub-007" / "sub-007.mat", "sub-007")
+    write_stub(session_output_path("sub-004", "ses-01", tmp_path), "sub-004")
+    tasks = combinato_step1.collect_tasks(tmp_path, "sub013")
+    assert len(tasks) == combinato_step1.SUB013_CHANNELS == 64
+    assert combinato_step1.SUB013_JOBS == 8
+    assert {task[0] for task in tasks} == {"sub-013"}
+    assert [task[1] for task in tasks] == list(range(1, 65))
+    assert all(task[0] != "sub-013" for task in combinato_step1.collect_tasks(tmp_path, "v2"))
+    assert all(task[0] != "sub-013" for task in combinato_step1.collect_tasks(tmp_path, "early"))
+
+    seen = []
+    for job in range(1, 9):
+        chosen = combinato_step1.slice_tasks(tasks, job, 8)
+        assert len(chosen) == 8
+        seen.extend(task[1] for task in chosen)
+    assert seen == list(range(1, 65))
+
+    calls = []
+
+    def boom(cmd, cwd):
+        calls.append(cmd)
+
+    result = tmp_path / "results"
+    for number in range(1, 9):
+        overview = result / "sub-013" / f"A-{number:03d}" / "overview"
+        overview.mkdir(parents=True)
+        (overview / "done.png").write_bytes(b"png")
+    combinato_step1.main(
+        ["combinato_step1.py", "1", "8", "sub013"],
+        data_root=tmp_path,
+        result_root=result,
+        run_cmd=boom,
+    )
+    assert calls == []
+    assert combinato_step1.parse_job(["combinato_step1.py", "3", "8", "sub013"]) == (
+        3,
+        8,
+        "sub013",
+    )
+    with pytest.raises(SystemExit):
+        combinato_step1.parse_job(["combinato_step1.py", "1", "8", "later"])
+
+
+def test_sub013_sbatch_files_run_only_that_subject():
+    folder = Path(__file__).resolve().parent
+    merge_job = (folder / "merge_sub013.sbatch").read_text()
+    step = (folder / "combinato_step1_sub013.sbatch").read_text()
+    assert "#SBATCH --job-name=word-boun-merge-013" in merge_job
+    assert "#SBATCH --cpus-per-task=1" in merge_job
+    assert "#SBATCH --mem=8G" in merge_job
+    assert "#SBATCH --time=04:00:00" in merge_job
+    assert "#SBATCH --partition=gpu3node" in merge_job
+    assert "#SBATCH --nodelist=gpu05" in merge_job
+    assert "python merge_subject_mats.py sub013" in merge_job
+    assert "early" not in merge_job
+    assert "merge_sub013_%j" in merge_job
+    assert "#SBATCH --job-name=word-boun-step1-013" in step
+    assert "#SBATCH --array=1-8%8" in step
+    assert "#SBATCH --cpus-per-task=8" in step
+    assert "#SBATCH --mem=8G" in step
+    assert "#SBATCH --time=08:00:00" in step
+    assert 'python combinato_step1.py "${SLURM_ARRAY_TASK_ID}" 8 sub013' in step
+    assert "sbatch merge_sub013.sbatch" in step
+    assert "sub013_%A_%a" in step
+    assert "early" not in step
+

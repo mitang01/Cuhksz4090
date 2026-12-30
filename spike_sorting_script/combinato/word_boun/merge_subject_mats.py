@@ -60,6 +60,16 @@ are written next to the later subjects, for example:
   /share/workspace3/ieeg/micro/word_boun_perce_v2/sub-004/ses-01/sub-004_ses-01.mat
   /share/workspace3/ieeg/micro/word_boun_perce_v2/sub-005/ses-06/sub-005_ses-06.mat
 
+sub-013 is one recording. Every .mat under this folder is merged,
+including a .mat one folder down:
+
+  /share/workspace3/ieeg/micro/gzw/1123/Temp_261123_160534
+
+Chunks are ordered by the Temp timestamp in the file name. The merged
+file is:
+
+  /share/workspace3/ieeg/micro/word_boun_perce_v2/sub-013/sub-013.mat
+
 Channel labels, from the mountainsort notes for these amplifiers:
 
   sub-004 is A-000..A-079. Kept wires are A-000..A-015 Amygdala,
@@ -69,6 +79,8 @@ Channel labels, from the mountainsort notes for these amplifiers:
   A-081..A-096 HG, A-097..A-112 VmPFC, A-113..A-128 Amygdala.
   sub-006 is A-001..A-128. Kept wires are A-065..A-080 ATL,
   A-081..A-096 HG, A-097..A-112 Amygdala, A-113..A-128 VmPFC.
+  sub-013 is A-001..A-064. Kept wires are A-001..A-016 ATL,
+  A-017..A-032 HG, A-033..A-048 VmPFC, A-049..A-064 Amygdala.
 
 Run all 12 sessions in one process:
 
@@ -83,8 +95,16 @@ so submitting the array again continues at the session that failed.
 
 JOB is 1-based. Task 1 is sub-004 ses-01 and task 12 is sub-006 ses-03.
 
-No argument merges sub-007 through sub-012 and then these sessions.
-v2 merges only sub-007 through sub-012.
+Merge only sub-013:
+
+  python merge_subject_mats.py sub013
+
+A finished sub-013 file is skipped. merge_sub013.sbatch runs that
+command as one low-load job.
+
+No argument merges sub-007 through sub-012 and then the early sessions.
+v2 merges only sub-007 through sub-012. early and the default run leave
+sub-013 alone.
 
 If amplifier channel counts, digital channel counts, or channel names
 disagree inside one recording, or a requested channel is missing, that
@@ -92,6 +112,7 @@ recording is skipped and the reason is printed. Other recordings continue.
 """
 
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -223,7 +244,17 @@ REGIONS = {
         (97, 112, "Amygdala"),
         (113, 128, "VmPFC"),
     ],
+    "sub-013": [
+        (1, 16, "ATL"),
+        (17, 32, "HG"),
+        # Same VmPFC spelling as the other subjects.
+        (33, 48, "VmPFC"),
+        (49, 64, "Amygdala"),
+    ],
 }
+# sub-013 raw chunks. The file names are read from the folder at run time.
+SUB013_RAW = Path("/share/workspace3/ieeg/micro/gzw/1123/Temp_261123_160534")
+TEMP_STAMP = re.compile(r"^Temp_(\d{6})_(\d{6})\.mat$")
 # A contiguous file is copied in pieces no larger than this.
 MAX_READ_BYTES = 256 * 1024 ** 2
 # One HDF5 chunk, read once. Larger than this is refused.
@@ -1074,9 +1105,69 @@ def open_chunk(src, scratch, index):
     return info, converted
 
 
+def file_stamp(path):
+    """Return YYMMDDHHMMSS from a Temp file name, or None."""
+    match = TEMP_STAMP.match(path.name.strip())
+    if match is None:
+        return None
+    return match.group(1) + match.group(2)
+
+
+def order_paths(paths):
+    """Temp timestamps first, then any other .mat names."""
+    stamped = []
+    loose = []
+    for path in paths:
+        stamp = file_stamp(path)
+        if stamp is None:
+            print(
+                f"  {path.name} has no Temp timestamp and is appended "
+                "after the timed chunks"
+            )
+            loose.append(path)
+        else:
+            stamped.append((stamp, path.name, path))
+    stamped.sort()
+    loose.sort(key=lambda path: path.name)
+    return [path for _stamp, _name, path in stamped] + loose
+
+
+def mats_in_folder(directory):
+    """Return .mat chunks in timestamp order, or None when the folder is absent.
+
+    A chunk directly in the folder is included. So is a .mat one folder
+    down, which is where a continuation file sometimes sits.
+    """
+    directory = Path(directory)
+    if not directory.is_dir():
+        return None
+    found = []
+    seen = set()
+
+    def take(path):
+        if not path.is_file():
+            return
+        name = path.name.strip()
+        if not name.endswith(".mat") or name.endswith(".mat.partial"):
+            return
+        key = path.resolve()
+        if key in seen:
+            return
+        seen.add(key)
+        found.append(path)
+
+    for path in directory.iterdir():
+        if path.is_dir():
+            for child in path.iterdir():
+                take(child)
+            continue
+        take(path)
+    return order_paths(found)
+
+
 def merge_listed(subject, session, paths, out_path):
     """Merge one session from an explicit file list. One file is not concatenated."""
-    label = f"{subject} {session}"
+    label = subject if session is None else f"{subject} {session}"
     print(f"\n{label}")
     if len(paths) < 1:
         print(f"[STOP] {label}: no raw files listed")
@@ -1132,7 +1223,7 @@ def merge_v2(root=ROOT):
 # One array task per session in merge_early_sub004_006.sbatch.
 EARLY_MERGE_JOBS = len(EARLY_SESSIONS)
 USAGE = (
-    "usage: python merge_subject_mats.py [all|v2|early [JOB N_JOBS]]"
+    "usage: python merge_subject_mats.py [all|v2|early [JOB N_JOBS]|sub013]"
 )
 
 
@@ -1181,6 +1272,29 @@ def early_output_ready(path, source_names, subject):
     )
 
 
+def merge_sub013(root=ROOT, raw_dir=SUB013_RAW):
+    """Merge every .mat under the sub-013 raw folder into one file."""
+    print(
+        "Merging sub-013. Each [SIZE] line is the array that will be written.",
+        flush=True,
+    )
+    paths = mats_in_folder(raw_dir)
+    if paths is None:
+        print(f"[STOP] sub-013: raw folder not found: {raw_dir}", flush=True)
+        return False
+    if not paths:
+        print(f"[STOP] sub-013: no .mat files in {raw_dir}", flush=True)
+        return False
+    for path in paths:
+        print(f"  {path}", flush=True)
+    out_path = output_path("sub-013", root)
+    names = [path.name for path in paths]
+    if early_output_ready(out_path, names, "sub-013"):
+        print(f"[SKIP] {out_path} is already the merged file", flush=True)
+        return True
+    return merge_listed("sub-013", None, paths, out_path)
+
+
 def merge_early(root=ROOT, sessions=None, job=None, n_jobs=None):
     chosen = list(EARLY_SESSIONS if sessions is None else sessions)
     if job is None:
@@ -1209,8 +1323,9 @@ def parse_args(argv):
     """Return (which, job or None, n_jobs or None)."""
     if len(argv) == 1:
         return "all", None, None
-    if len(argv) == 2 and argv[1] in {"all", "v2", "early"}:
-        return argv[1], None, None
+    if len(argv) == 2 and argv[1] in {"all", "v2", "early", "sub013", "sub-013"}:
+        which = "sub013" if argv[1] in {"sub013", "sub-013"} else argv[1]
+        return which, None, None
     if len(argv) == 4 and argv[1] == "early":
         try:
             job = int(argv[2])
@@ -1234,6 +1349,8 @@ def main(argv=None):
             ok = merge_early() and ok
         else:
             ok = merge_early(sessions=early_slice(job, n_jobs), job=job, n_jobs=n_jobs) and ok
+    if which == "sub013":
+        ok = merge_sub013() and ok
     if not ok:
         raise SystemExit(1)
 

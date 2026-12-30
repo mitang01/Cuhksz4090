@@ -33,6 +33,15 @@ Each early session has its own result folder, for example:
   /share/home/mitan/combinato_result/word_boun/sub-004/ses-01/A-000/overview/
   /share/home/mitan/combinato_result/word_boun/sub-005/ses-06/A-065/overview/
 
+sub-013 has 64 kept channels. Pass sub013 so only that subject is
+sorted:
+
+  python combinato_step1.py 1 8 sub013
+
+The overview plot for that subject is written to:
+
+  /share/home/mitan/combinato_result/word_boun/sub-013/A-001/overview/
+
 Rows with a blank brain_region are stored in the merged file and are not
 sorted. Removing a vanished channel such as A-008 leaves that session
 with 127 amplifier channels. The microwires in REGIONS are unchanged,
@@ -42,7 +51,8 @@ JOB is 1-based. Each job writes its own channel folders, so different
 jobs can run at the same time. Results stay under combinato_result/word_boun.
 The early array is 96 jobs of 8 channels. combinato_step1_sub004_006.sbatch
 submits that array with the same 8 CPUs, 8 GB, gpu3node, gpu05, and
-8-hour limit as combinato_step1.sbatch.
+8-hour limit as combinato_step1.sbatch. combinato_step1_sub013.sbatch
+sorts the 64 sub-013 channels in 8 jobs of 8.
 """
 
 import os
@@ -57,6 +67,7 @@ import numpy as np
 from merge_subject_mats import (
     EARLY_SESSIONS,
     REGIONS,
+    output_path,
     session_output_path,
     visit_channel,
     wanted,
@@ -74,6 +85,9 @@ N_JOBS = 38
 # 64 channels in each of 3 + 6 + 3 sessions. 8 channels in each of 96 jobs.
 EARLY_CHANNELS = sum(len(wanted(subject)[0]) for subject, _session, _paths in EARLY_SESSIONS)
 EARLY_JOBS = 96
+# 64 kept channels. 8 channels in each of 8 jobs.
+SUB013_CHANNELS = 64
+SUB013_JOBS = 8
 COMMANDS = (
     "css-extract",
     "css-mask-artifacts",
@@ -196,7 +210,9 @@ def recordings_for(cohort, data_root):
             (f"{subject}/{session}", session_output_path(subject, session, data_root))
             for subject, session, _paths in EARLY_SESSIONS
         ]
-    raise SystemExit("cohort must be v2 or early")
+    if cohort == "sub013":
+        return [("sub-013", output_path("sub-013", data_root))]
+    raise SystemExit("cohort must be v2, early, or sub013")
 
 
 def is_microwire(result_key, region):
@@ -226,7 +242,7 @@ def collect_tasks(data_root=DATA_ROOT, cohort="v2"):
 
 def parse_job(argv):
     """Return (job, n_jobs, cohort). No arguments sorts every v2 channel in one job."""
-    usage = "usage: python combinato_step1.py [JOB N_JOBS [v2|early]]"
+    usage = "usage: python combinato_step1.py [JOB N_JOBS [v2|early|sub013]]"
     if len(argv) == 1:
         return 1, 1, "v2"
     if len(argv) not in (3, 4):
@@ -234,7 +250,7 @@ def parse_job(argv):
     job = int(argv[1])
     n_jobs = int(argv[2])
     cohort = argv[3] if len(argv) == 4 else "v2"
-    if cohort not in {"v2", "early"}:
+    if cohort not in {"v2", "early", "sub013"}:
         raise SystemExit(usage)
     if n_jobs < 1 or job < 1 or job > n_jobs:
         raise SystemExit("JOB must be from 1 to N_JOBS")
@@ -253,7 +269,11 @@ def main(argv=None, data_root=DATA_ROOT, result_root=RESULT_ROOT, run_cmd=run):
         argv = sys.argv
     job, n_jobs, cohort = parse_job(argv)
     tasks = collect_tasks(data_root, cohort)
-    expected = {"v2": (N_JOBS, EXPECTED_CHANNELS), "early": (EARLY_JOBS, EARLY_CHANNELS)}
+    expected = {
+        "v2": (N_JOBS, EXPECTED_CHANNELS),
+        "early": (EARLY_JOBS, EARLY_CHANNELS),
+        "sub013": (SUB013_JOBS, SUB013_CHANNELS),
+    }
     jobs_expected, channels_expected = expected[cohort]
     if n_jobs == jobs_expected and len(tasks) != channels_expected:
         print(
